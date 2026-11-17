@@ -8,13 +8,13 @@
 #SBATCH --gres=gpu:1
 #SBATCH --constraint=h100|a100
 #SBATCH --job-name=gx2c_sim
-#SBATCH --output=/scratch/asr655/neuroinformatics/GeneEx2Conn/sim/logs/sim_%j.out
-#SBATCH --error=/scratch/asr655/neuroinformatics/GeneEx2Conn/sim/logs/sim_%j.err
+#SBATCH --output=sim/logs/sim_%j.out
+#SBATCH --error=sim/logs/sim_%j.err
 #SBATCH --mail-type=END
 #SBATCH --mail-user=asr655@nyu.edu
 
 module purge
-cd /scratch/asr655/neuroinformatics/GeneEx2Conn/
+cd "$SLURM_SUBMIT_DIR"  # submit from repo root: sbatch sim/sbatch/<script>.sh ...
 
 singularity exec --nv \
   --overlay /scratch/asr655/main_env/overlay-50G-10M.ext3:ro \

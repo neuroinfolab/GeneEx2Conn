@@ -173,7 +173,7 @@ class BaseGeneVecEncoder(nn.Module):
         """
         if genevec_type == 'gene2vec':
             # Load Gene2Vec dataframe
-            self.gene2vec_path = '/scratch/asr655/neuroinformatics/GeneEx2Conn/data/gene_emb/gene2vec_dim_200_iter_9.txt'
+            self.gene2vec_path = os.path.join(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')), 'data', 'gene_emb', 'gene2vec_dim_200_iter_9.txt')
             gene2vec_df = pd.read_csv(self.gene2vec_path, sep='\s+', header=None, index_col=0)
             
             # Find intersection between Gene2Vec genes and valid genes
@@ -211,7 +211,7 @@ class BaseGeneVecEncoder(nn.Module):
             print("Using all valid genes for one-hot encoding")
         elif genevec_type == 'coexpression':
             # Load coexpression vector dataframe
-            self.coexpression_path = '/scratch/asr655/neuroinformatics/GeneEx2Conn/data/gene_emb/genevec_cov.txt'
+            self.coexpression_path = os.path.join(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')), 'data', 'gene_emb', 'genevec_cov.txt')
             coexpression_df = pd.read_csv(self.coexpression_path, sep=' ', skiprows=1, index_col=0)
             
             # Use all valid genes since coexpression matrix contains all genes

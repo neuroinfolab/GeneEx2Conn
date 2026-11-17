@@ -3,7 +3,7 @@ import subprocess
 import yaml
 
 # ==== CONFIG ====
-REPO_PATH = "/scratch/asr655/neuroinformatics/GeneEx2Conn"
+REPO_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 IMPORT_FILE = os.path.join(REPO_PATH, "env", "imports.py")
 OUTPUT_FILE = os.path.join(REPO_PATH, "env", "GeneEx2Conn.yml")
 ENV_NAME = "GeneEx2Conn"

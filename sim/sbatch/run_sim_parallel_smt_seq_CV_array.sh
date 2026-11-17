@@ -8,14 +8,14 @@
 #SBATCH --gres=gpu:1
 #SBATCH --constraint=h100|a100
 #SBATCH --job-name=gx2c_smt
-#SBATCH --output=/scratch/asr655/neuroinformatics/GeneEx2Conn/sim/logs/sim_%A_%a.out
-#SBATCH --error=/scratch/asr655/neuroinformatics/GeneEx2Conn/sim/logs/sim_%A_%a.err
+#SBATCH --output=sim/logs/sim_%A_%a.out
+#SBATCH --error=sim/logs/sim_%A_%a.err
 #SBATCH --array=0-9
 #SBATCH --mail-type=END
 #SBATCH --mail-user=asr655@nyu.edu
 
 module purge
-cd /scratch/asr655/neuroinformatics/GeneEx2Conn/
+cd "$SLURM_SUBMIT_DIR"  # submit from repo root: sbatch sim/sbatch/<script>.sh ...
 
 CONFIG_PATH="$1"
 

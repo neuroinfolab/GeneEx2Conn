@@ -79,7 +79,7 @@ from sim.sim_utils import (
     load_best_parameters
 )
 
-absolute_root_path = '/scratch/asr655/neuroinformatics/GeneEx2Conn'
+absolute_root_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))  # repo root, derived from this file's location
 
 
 class Simulation:

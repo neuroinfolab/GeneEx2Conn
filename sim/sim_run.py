@@ -6,7 +6,7 @@ from sim.sim import Simulation
 import multiprocessing as mp
 
 relative_root_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-absolute_root_path = '/scratch/asr655/neuroinformatics/GeneEx2Conn'
+absolute_root_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))  # repo root, derived from this file's location
 sys.path.append(absolute_root_path)
 
 

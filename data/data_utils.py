@@ -343,29 +343,32 @@ def create_data_loader(X, y, batch_size, device, shuffle=True, weight=False):
     # For validation or non-binary cases, use regular DataLoader
     return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, num_workers=0)
 
-# TEMPORARY 
-from data.data_load import load_transcriptome
-# Load AHBA sample data
-AHBA_samples_df = pd.read_csv('/scratch/asr655/neuroinformatics/GeneEx2Conn_data/human_samples_files/AHBA_srs_samples.csv')
-# Get valid genes from transcriptome
-_, valid_genes = load_transcriptome(
-    parcellation='S456',
-    gene_list='0.2',
-    dataset='AHBA',
-    return_valid_genes=True,
-    sort_genes='refgenome'
-)
-# Extract gene columns and compute stds
-gene_cols = [col for col in AHBA_samples_df.columns if col in valid_genes]
-gene_stds = torch.tensor(
-    AHBA_samples_df[gene_cols].std().values,
-    dtype=torch.float32)
+# Per-gene stds for feature-side noise augmentation (aug_style='constant_feature_side' only).
+# Computed lazily so importing this module does not require the sample-level AHBA table.
+AHBA_SRS_SAMPLES_PATH = '/scratch/asr655/neuroinformatics/GeneEx2Conn_data/human_samples_files/AHBA_srs_samples.csv'
+_gene_stds = None
+
+def _get_gene_stds():
+    global _gene_stds
+    if _gene_stds is None:
+        if not os.path.exists(AHBA_SRS_SAMPLES_PATH):
+            raise FileNotFoundError(
+                f"aug_style='constant_feature_side' needs the sample-level AHBA srs table at {AHBA_SRS_SAMPLES_PATH}, "
+                "which is missing. Rebuild it (AHBA samples x genes, abagen scaled-robust-sigmoid normalized) "
+                "or use a different aug_style.")
+        from data.data_load import load_transcriptome
+        AHBA_samples_df = pd.read_csv(AHBA_SRS_SAMPLES_PATH)
+        _, valid_genes = load_transcriptome(parcellation='S456', gene_list='0.2', dataset='AHBA',
+                                            return_valid_genes=True, sort_genes='refgenome')
+        gene_cols = [col for col in AHBA_samples_df.columns if col in valid_genes]
+        _gene_stds = torch.tensor(AHBA_samples_df[gene_cols].std().values, dtype=torch.float32)
+    return _gene_stds
 
 def augment_batch_X(batch_X, noise_scale=0.04):
     '''
     Adds random noise to gene expression values scaled by per-gene stds.
     '''
-    num_genes = len(gene_stds)
+    gene_stds = _get_gene_stds()
     X1, X2 = torch.chunk(batch_X, chunks=2, dim=1)
 
     noise1 = torch.randn_like(X1) * gene_stds * noise_scale
