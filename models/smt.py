@@ -1,6 +1,7 @@
 from env.imports import *
 from models.train_val import train_model
 from models.smt_utils import *
+from models.losses import make_criterion
 
 import torch
 import torch.nn as nn
@@ -185,16 +186,29 @@ class FlashAttentionEncoder(nn.Module):
                 return x, None
             return x
 
+    def region_attention(self, x, layers=None, batch_size=256):
+        """Exact per-region attention for the chosen layers (default: all), value norms and region embeddings
+        (the flattened encoder output fed to the MLP head). Call on the uncompiled encoder; token t holds input
+        features [t * token_encoder_dim, (t + 1) * token_encoder_dim). See smt_utils.collect_region_attention."""
+        out = collect_region_attention(self, self.transformer_layers, self.forward, x, layers, batch_size)
+        out['n_register_tokens'] = 0
+        out['token_size'] = self.input_projection.in_features
+        return out
+
 class SharedSelfAttentionModel(BaseTransformerModel):
     def __init__(self, input_dim, token_encoder_dim=20, d_model=128, encoder_output_dim=10, nhead=4, num_layers=4, deep_hidden_dims=[512, 256, 128],
                  use_alibi=True, transformer_dropout=0.1, dropout_rate=0.1, learning_rate=0.001, weight_decay=0.0,
-                 batch_size=512, aug_prob=0.0, aug_style='linear_decay', epochs=100, num_workers=2, prefetch_factor=2):
+                 batch_size=512, aug_prob=0.0, aug_style='linear_decay', epochs=100, num_workers=2, prefetch_factor=2,
+                 sc_loss='mse', lambda_exist=1.0, lambda_strength=1.0, hurdle_tau=None):
         super().__init__(input_dim, learning_rate, weight_decay, batch_size, epochs, num_workers, prefetch_factor,
                          d_model, nhead, num_layers, token_encoder_dim, deep_hidden_dims, aug_prob, aug_style)
         """
         Shared self-attention transformer model with flash attention encoder and MLP prediction head.
         (SMT base model implementation)
+        sc_loss: 'mse' (default, NeurIPS) or 'hurdle' (models/losses.HurdleLoss, for sparse SC targets; its learnable
+        tau / T are model parameters, so they train with the optimizer and save in the state_dict; hurdle_tau fixes tau).
         """
+        self.criterion = make_criterion(sc_loss, lambda_exist, lambda_strength, hurdle_tau)
         self.input_dim = input_dim // 2
         self.token_encoder_dim = token_encoder_dim
         self.encoder_output_dim = encoder_output_dim

@@ -185,6 +185,9 @@ class ModelEvaluator:
         except: # Fallback for PLS-like models
             Y_pred, Y_true = self.model.predict(self.X, indices, mode == 'train')
         
+        self.preds = getattr(self, 'preds', {})
+        self.preds[mode] = (np.asarray(Y_true), np.asarray(Y_pred))  # kept for Simulation(save_preds=...)
+
         # Compute metrics
         metrics = self.evaluate(Y_true, Y_pred, indices, distances, mode=mode, square=square)
         

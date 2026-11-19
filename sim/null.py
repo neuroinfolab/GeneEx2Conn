@@ -134,6 +134,14 @@ def exp_decay(x, SA_inf, SA_lambda):
     """
     return SA_inf + (1 - SA_inf) * np.exp(-x / SA_lambda)
 
+def exp_decay_amp(x, SA_inf, SA_lambda, SA_amp):
+    """Exponential decay with a free amplitude: SA_inf + SA_amp * exp(-x / SA_lambda).
+
+    Unlike `exp_decay`, the value at zero distance is not pinned to 1, so it suits
+    measures that are not correlations (e.g. log-scaled SC streamline counts).
+    """
+    return SA_inf + SA_amp * np.exp(-x / SA_lambda)
+
 def plot_distance_decay(features, y_feature='FC', bin_size_mm=5, coverage='Full Brain'):
     """Plot distance decay relationship between a feature and distance.
     
@@ -521,16 +529,21 @@ def load_features(X, coords, verbose=False):
 
     return X_corr, X_corr_vec, dist_matrix, dist_vec
 
-def compute_exponential_distance_decay(features, targets, bin_size_mm=5):
-    # Create distance bins
-    bin_edges = np.arange(0, max(features) + bin_size_mm, bin_size_mm)
+def compute_exponential_distance_decay(features, targets, bin_size_mm=5, bin_edges=None):
+    # Create distance bins (explicit bin_edges override bin_size_mm, e.g. to share bins across modalities)
+    if bin_edges is None:
+        bin_edges = np.arange(0, max(features) + bin_size_mm, bin_size_mm)
 
     # Calculate binned statistics
-    bin_means, bin_edges, _ = stats.binned_statistic(features, targets, 
+    bin_means, bin_edges, _ = stats.binned_statistic(features, targets,
                                              statistic='mean', bins=bin_edges)
-    bin_std, _, _ = stats.binned_statistic(features, targets, 
+    bin_std, _, _ = stats.binned_statistic(features, targets,
                                    statistic='std', bins=bin_edges)
     bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
+
+    # Drop empty bins (NaN means would otherwise make curve_fit fail)
+    valid = ~np.isnan(bin_means)
+    bin_centers, bin_means = bin_centers[valid], bin_means[valid]
 
     # Fit exponential decay
     popt, _ = curve_fit(exp_decay, bin_centers, bin_means,
@@ -541,10 +554,11 @@ def compute_exponential_distance_decay(features, targets, bin_size_mm=5):
 
     return SA_lambda, SA_inf
 
-def compute_distance_decay_poly3(features, targets, bin_size_mm=5):
-    
-    # Create distance bins
-    bin_edges = np.arange(0, max(features) + bin_size_mm, bin_size_mm)
+def compute_distance_decay_poly3(features, targets, bin_size_mm=5, bin_edges=None):
+
+    # Create distance bins (explicit bin_edges override bin_size_mm)
+    if bin_edges is None:
+        bin_edges = np.arange(0, max(features) + bin_size_mm, bin_size_mm)
 
     # Calculate binned statistics
     bin_means, bin_edges, _ = stats.binned_statistic(features, targets, 
@@ -564,6 +578,55 @@ def compute_distance_decay_poly3(features, targets, bin_size_mm=5):
     coefs = poly3.convert().coef  # Convert to standard basis to extract raw coefficients
 
     return coefs
+
+def compute_focal_exponential_decay(dist_mat, conn_mat, edge_mask=None, func=exp_decay,
+                                    p0=(-0.2, 15), bounds=([-1, 0], [1, 100]), min_edges=10):
+    """Fit one distance-decay curve per region (focal decay), on that region's unbinned edges.
+
+    Moved from notebooks/OHBM/ohbm_distance_analyze.ipynb (`fit_focal_decay_model`, use_binning=False),
+    which generated the FC_FOCAL_DECAY / FC_FOCAL_RES targets. Differences: failed fits are returned
+    as NaN and flagged in `failed` (the notebook silently substituted [0.05, 0.24]); self-edges are
+    skipped (with `exp_decay` the d=0 point always has residual 1, so this does not change the fit).
+
+    Args:
+        dist_mat (np.ndarray): n x n distances (mm).
+        conn_mat (np.ndarray): n x n connectivity / similarity values.
+        edge_mask (np.ndarray): optional n x n bool; only edges with True enter region i's fit
+            (e.g. same-hemisphere edges, or SC > 0). NaN values are always skipped.
+        func (callable): decay model f(x, *params), e.g. `exp_decay` or `exp_decay_amp`.
+        p0, bounds: passed to scipy.optimize.curve_fit (must match `func`).
+        min_edges (int): regions with fewer usable edges are marked failed.
+
+    Returns:
+        params (np.ndarray): n x n_params, in `func` argument order (exp_decay: SA_inf, SA_lambda); NaN if failed.
+        failed (np.ndarray): n bool.
+    """
+    n = dist_mat.shape[0]
+    params = np.full((n, len(p0)), np.nan)
+    failed = np.zeros(n, dtype=bool)
+    usable = ~np.eye(n, dtype=bool) & np.isfinite(conn_mat)
+    if edge_mask is not None:
+        usable &= edge_mask
+    for i in range(n):
+        m = usable[i]
+        if m.sum() < min_edges:
+            failed[i] = True
+            continue
+        try:
+            params[i], _ = curve_fit(func, dist_mat[i, m], conn_mat[i, m], p0=p0, bounds=bounds, maxfev=5000)
+        except (RuntimeError, ValueError):
+            failed[i] = True
+    return params, failed
+
+def focal_decay_matrix(dist_mat, params, func=exp_decay):
+    """Symmetric prediction from per-region focal fits: mean of f(d_ij; params_i) and f(d_ij; params_j), diagonal 0.
+
+    Rows of failed regions (NaN params) stay NaN.
+    """
+    pred = np.stack([func(dist_mat[i], *params[i]) for i in range(dist_mat.shape[0])])
+    pred = (pred + pred.T) / 2
+    np.fill_diagonal(pred, 0)
+    return pred
 
 ### NULL SPIN TEST FUNCTIONS ###
 def generate_null_spins(n_rotations=100, seed=42, bin_size_mm=5, save_csv=False):

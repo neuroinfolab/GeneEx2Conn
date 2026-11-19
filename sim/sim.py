@@ -1,4 +1,5 @@
 from env.imports import *
+import inspect
 from data.data_load import load_transcriptome, load_cell_types, load_connectome, load_coords, load_network_labels, load_lobe_labels
 
 from data.cv_split import (
@@ -86,7 +87,8 @@ class Simulation:
     def __init__(self, feature_type, cv_type, model_type, gpu_acceleration, resolution=1.0, random_seed=42,
                  omit_subcortical=False, dataset='UKBB', parcellation='S456', impute_strategy='mirror_interpolate', sort_genes='expression', 
                  gene_list='0.2', hemisphere='both', train_shared_regions=False, test_shared_regions=False, 
-                 connectome_target='FC', skip_cv=False, null_model=False, save_model=None):        
+                 connectome_target='FC', skip_cv=False, null_model=False, save_model=None,
+                 model_overrides=None, wandb_tags=None, save_preds=None, init_seed=None, gene_norm=None):
         """
         Initialization of simulation parameters
         """
@@ -103,16 +105,22 @@ class Simulation:
         self.skip_cv = skip_cv
         self.null_model = null_model
         self.save_model = save_model
+        self.model_overrides = dict(model_overrides or {})  # opt-in: applied on top of the best/sweep config
+        self.wandb_tags = list(wandb_tags or [])  # opt-in: extra tags on the final_eval run
+        self.save_preds = save_preds  # opt-in: npz path per fold ({fold}, {seed}, {cv} are filled in)
+        self.init_seed = init_seed  # opt-in: reseed model init + training order only; the split keeps random_seed
+        self.gene_norm = gene_norm  # opt-in: per-gene renormalisation across parcels ('srs' | 'zscore'), see load_transcriptome
         self.results = []
     
     def load_data(self):
         """
         Load transcriptome and connectome data
         """
-        self.X, self.valid_genes = load_transcriptome(parcellation=self.parcellation, omit_subcortical=self.omit_subcortical, gene_list=self.gene_list, hemisphere=self.hemisphere, impute_strategy=self.impute_strategy, sort_genes=self.sort_genes, null_model=self.null_model, random_seed=self.random_seed, return_valid_genes=True)
-        self.X_pca = load_transcriptome(parcellation=self.parcellation, omit_subcortical=self.omit_subcortical, gene_list=self.gene_list, run_PCA='95var', hemisphere=self.hemisphere, null_model=self.null_model, random_seed=self.random_seed)
-        self.X_pca_full = load_transcriptome(parcellation=self.parcellation, omit_subcortical=self.omit_subcortical, gene_list=self.gene_list, run_PCA='full', hemisphere=self.hemisphere, null_model=self.null_model, random_seed=self.random_seed)
-        self.Y_sc = load_connectome(parcellation=self.parcellation, dataset=self.dataset, omit_subcortical=self.omit_subcortical, measure='SC', spectral=None, hemisphere=self.hemisphere)
+        self.X, self.valid_genes = load_transcriptome(parcellation=self.parcellation, omit_subcortical=self.omit_subcortical, gene_list=self.gene_list, hemisphere=self.hemisphere, impute_strategy=self.impute_strategy, sort_genes=self.sort_genes, null_model=self.null_model, random_seed=self.random_seed, return_valid_genes=True, gene_norm=self.gene_norm)
+        self.X_pca = load_transcriptome(parcellation=self.parcellation, omit_subcortical=self.omit_subcortical, gene_list=self.gene_list, run_PCA='95var', hemisphere=self.hemisphere, null_model=self.null_model, random_seed=self.random_seed, gene_norm=self.gene_norm)
+        self.X_pca_full = load_transcriptome(parcellation=self.parcellation, omit_subcortical=self.omit_subcortical, gene_list=self.gene_list, run_PCA='full', hemisphere=self.hemisphere, null_model=self.null_model, random_seed=self.random_seed, gene_norm=self.gene_norm)
+        sc_measure = self.connectome_target if self.connectome_target.startswith('SC') else 'SC'  # e.g. SC_QSI
+        self.Y_sc = load_connectome(parcellation=self.parcellation, dataset=self.dataset, omit_subcortical=self.omit_subcortical, measure=sc_measure, spectral=None, hemisphere=self.hemisphere)
         self.Y_sc_binary = load_connectome(parcellation=self.parcellation, dataset=self.dataset, omit_subcortical=self.omit_subcortical, measure='SC', binarize=True, hemisphere=self.hemisphere)
         self.Y_sc_spectralL = load_connectome(parcellation=self.parcellation, dataset=self.dataset, omit_subcortical=self.omit_subcortical, measure='SC', spectral='L', hemisphere=self.hemisphere)
         self.Y_sc_spectralA = load_connectome(parcellation=self.parcellation, dataset=self.dataset, omit_subcortical=self.omit_subcortical, measure='SC', spectral='A', hemisphere=self.hemisphere)
@@ -243,7 +251,8 @@ class Simulation:
             self.valid2true_index_mapping, 
             self.dataset,
             self.parcellation,
-            self.valid_genes
+            self.valid_genes,
+            target=self.connectome_target
         )
     
     def run_innercv_wandb_torch(self, input_dim, train_indices, test_indices, train_network_dict, outer_fold_idx, search_method=('random', 'mse', 3), sweep_id=None):
@@ -295,10 +304,18 @@ class Simulation:
             best_val_loss = best_run.summary.mean_val_loss # can change to mean_val_pearson
             best_config = best_run.config
         
-        print('BEST CONFIG', best_config)
-
+        if self.model_overrides:
+            best_config = {**best_config, **self.model_overrides}
+        if self.init_seed is not None:
+            set_seed(self.init_seed)
         # Initialize final model with best config
         ModelClass = MODEL_CLASSES[self.model_type]
+        # The sparse DSI SC target defaults to the hurdle loss in models that support it (models/losses.py); override
+        # with model_overrides={'sc_loss': 'mse'}. Dense SC_QSI targets keep MSE. Sweeps do not apply this default.
+        if self.connectome_target == 'SC' and 'sc_loss' in inspect.signature(ModelClass.__init__).parameters:
+            best_config = {'sc_loss': 'hurdle', **best_config}
+        print('BEST CONFIG', best_config)
+
         if 'pls' in self.model_type or 'pca' in self.model_type:
             best_model = ModelClass(**best_config, train_indices=train_indices, test_indices=test_indices, region_pair_dataset=self.region_pair_dataset).to(device)   
         elif 'celltype' in self.model_type or 'genevec' in self.model_type:
@@ -307,6 +324,21 @@ class Simulation:
             best_model = ModelClass(**best_config).to(device)
             
         return best_model, best_val_loss, best_config, sweep_id
+
+    def _save_fold_preds(self, evaluator, model, fold_idx, train_pairs, test_pairs):
+        """Write train/test predictions, targets and region pairs (indices into the valid regions) to save_preds."""
+        path = str(self.save_preds).format(fold=fold_idx, seed=self.random_seed, cv=self.cv_type)
+        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+        out = dict(valid_indices=np.flatnonzero(self.valid_indices), coords=self.coords, Y=self.Y,
+                   connectome_target=self.connectome_target)
+        for split, pairs in (('train', train_pairs), ('test', test_pairs)):
+            y_true, y_pred = evaluator.preds[split]
+            out.update({f'{split}_true': y_true, f'{split}_pred': y_pred, f'{split}_pairs': pairs})
+        crit = getattr(model, 'criterion', None)
+        if hasattr(crit, 'tau'):
+            out.update(hurdle_tau=float(crit.tau.detach().cpu()), hurdle_temp=float(crit.temperature.detach().cpu()))
+        np.savez_compressed(path, **out)
+        print(f'Saved predictions to {path}')
 
     def run_sim_torch(self, search_method=('random', 'mse', 5), track_wandb=False, use_folds=[0, 1, 2, 3]):
         """
@@ -326,7 +358,7 @@ class Simulation:
             if fold_idx in use_folds: # use_folds set to 0-7 to accomodate Schaefer CV
                 # Initialize sweep for each fold
                 sweep_id = None
-                if (search_method[0] == 'wandb' or track_wandb):
+                if (search_method[0] == 'wandb' or track_wandb) and not self.skip_cv:  # skip_cv reads best_parameters, no sweep needed
                     input_dim = self.region_pair_dataset.X_expanded[0].shape[0]
                     sweep_config_path = os.path.join(absolute_root_path, 'models', 'configs', f'{self.model_type}_sweep_config.yml')
                     sweep_config = load_sweep_config(sweep_config_path, input_dim=input_dim)
@@ -366,7 +398,7 @@ class Simulation:
                                                     f"gene_list_{self.gene_list}",
                                                     f"impute_strategy_{self.impute_strategy}",
                                                     f"sort_genes_{self.sort_genes}",
-                                                    f"null_model_{self.null_model}"],
+                                                    f"null_model_{self.null_model}"] + self.wandb_tags,
                                                 reinit=True)
 
                     if self.model_type in MODEL_CLASSES:
@@ -419,6 +451,8 @@ class Simulation:
 
                 train_metrics = evaluator.get_train_metrics()
                 test_metrics = evaluator.get_test_metrics()
+                if self.save_preds:
+                    self._save_fold_preds(evaluator, best_model, fold_idx, train_region_pairs, test_region_pairs)
                 print('BEST VAL SCORE', best_val_score)
                 print('BEST MODEL HYPERPARAMS', best_model.get_params() if hasattr(best_model, 'get_params') else extract_model_params(best_model))
 

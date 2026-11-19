@@ -28,6 +28,7 @@ data/gene_emb/
 data/annotations/
 data/atlases/atl-schaefer2018/
 data/nilearn_data/
+data/hansen_many_networks/
 
 # File types
 *.sh

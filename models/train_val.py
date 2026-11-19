@@ -42,9 +42,9 @@ def train_model(model, train_loader, val_loader, epochs, criterion, optimizer, p
                 pearson_corr = pearsonr(predictions, targets)[0]
                 
                 if save_model is not None:
-                    save_path = os.path.join('models', 'saved_models')
-                    os.makedirs(save_path, exist_ok=True)                    
-                    model_path = os.path.join(save_path, f'{save_model}.pt')
+                    # a name saves to models/saved_models/<name>.pt; a path ending in .pt is used as is
+                    model_path = save_model if str(save_model).endswith('.pt') else os.path.join('models', 'saved_models', f'{save_model}.pt')
+                    os.makedirs(os.path.dirname(model_path) or '.', exist_ok=True)
                     torch.save(model.state_dict(), model_path)
                     print(f"Saved best model to {model_path}")
                 

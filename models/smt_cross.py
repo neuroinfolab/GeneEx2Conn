@@ -113,8 +113,9 @@ class CrossAttentionBlock(nn.Module):
                 k_reshaped = k.transpose(1, 2)  # (B, nhead, seq_len_kv, head_dim)
                 v_reshaped = v.transpose(1, 2)  # (B, nhead, seq_len_kv, head_dim)
                 
+                attn_bias = alibi_bias(self.alibi_slopes, q_reshaped.size(-2), k_reshaped.size(-2)) if self.use_alibi else None
                 attn_output, attn_weights = scaled_dot_product_cross_attention_with_weights(
-                    q_reshaped, k_reshaped, v_reshaped, dropout_p=0.0, apply_dropout=False
+                    q_reshaped, k_reshaped, v_reshaped, dropout_p=0.0, apply_dropout=False, attn_bias=attn_bias
                 )
                 self.last_attn_weights = attn_weights.detach().cpu()
                 attn_output = self.merge_heads(attn_output)
@@ -853,20 +854,33 @@ class SelfAttentionGeneVecEncoder(BaseGeneVecEncoder):
         num_layers: Number of self-attention layers (default: 4)
         dropout: Dropout rate (default: 0.1)
         use_alibi: Use ALiBi positional biases (default: False)
-        pooling_mode: Pooling method - 'mean', 'attention', or 'linear' (default: 'mean')
+        pooling_mode: Pooling method - 'mean', 'attention', 'linear', or 'register' (default: 'mean'). 'register' reads
+            out the first register token only (needs n_register_tokens >= 1), so gene information reaches the head
+            only through attention; the register's attention row is then the model's gene readout.
         genevec_type: Gene vector type - 'gene2vec', 'coexpression', or 'one_hot'
         roi_combination: How to combine ROI representations - 'concat', 'add', 'subtract' (default: 'concat')
+        n_register_tokens: Learnable register tokens prepended to the gene sequence (default: 0). They take part in
+            attention but are dropped before gene pooling. Not combinable with use_alibi (flash ALiBi would bias them by position).
+        register_init_std: Init std of the register tokens (default: 0.02). For pooling_mode='register' use ~1.0: the block
+            is post-LN, so a near-zero register gives near-zero queries, uniform attention and vanishing Q/K gradients.
         device: Device to place model on
     """
-    def __init__(self, valid_genes, expression_bins=5, d_model=128, nhead=4, num_layers=4, 
-                 dropout=0.1, use_alibi=False, pooling_mode='mean', 
-                 genevec_type='gene2vec', roi_combination='concat', device=None):
+    def __init__(self, valid_genes, expression_bins=5, d_model=128, nhead=4, num_layers=4,
+                 dropout=0.1, use_alibi=False, pooling_mode='mean',
+                 genevec_type='gene2vec', roi_combination='concat', n_register_tokens=0, register_init_std=0.02, device=None):
         # Initialize base class with gene vector loading AND layer creation
         super().__init__(valid_genes, genevec_type, expression_bins, d_model, device)
-        
+
         self.pooling_mode = pooling_mode
         self.roi_combination = roi_combination
-        
+        self.n_register_tokens = int(n_register_tokens)
+        if self.n_register_tokens > 0:
+            if use_alibi:
+                raise ValueError("n_register_tokens > 0 requires use_alibi=False (ALiBi would bias register tokens by position)")
+            self.register_tokens = nn.Parameter(torch.randn(1, self.n_register_tokens, d_model) * register_init_std)
+        if self.pooling_mode == 'register' and self.n_register_tokens < 1:
+            raise ValueError("pooling_mode='register' requires n_register_tokens >= 1")
+
         # Self-attention layers (using FlashAttentionBlock from smt_utils)
         self.attn_layers = nn.ModuleList([
             FlashAttentionBlock(d_model, nhead, dropout, use_alibi=use_alibi)
@@ -882,19 +896,64 @@ class SelfAttentionGeneVecEncoder(BaseGeneVecEncoder):
     def get_attention_layers(self):
         """Return self-attention layers for attention collection."""
         return self.attn_layers
-    
+
+    def get_sequence_length(self):
+        """Tokens per ROI sequence: register tokens first, then one token per gene (in shared_genes order)."""
+        return self.n_register_tokens + len(self.shared_genes)
+
+    # --- Attention collection ---
+    # Each ROI is encoded on its own, so attention is a per-region quantity. predict(collect_attn=True) averages the
+    # stored maps over every ROI pass (both ROIs of each pair, weighted per sample). region_attention() gives exact
+    # per-region maps in one pass over regions, which is what downstream analyses should use.
     def setup_attention_collection(self, layer_idx=-1):
-        """Setup attention collection for self-attention."""
+        """Setup attention collection for self-attention (accumulated inside _encode_roi)."""
         collect_full_attention_heads(self.attn_layers, layer_idx=layer_idx)
-    
+        self._attn_layer_idx = layer_idx
+        self._attn_sum, self._attn_count = None, 0
+
     def accumulate_attention_weights(self, is_first_batch=False, layer_idx=-1):
-        """Accumulate self-attention weights."""
-        accumulate_attention_weights(self.attn_layers, is_first_batch=is_first_batch, layer_idx=layer_idx)
-    
+        """No-op: weights are accumulated per ROI pass in _encode_roi, since the i and j passes overwrite each other."""
+        return None
+
     def process_attention_weights(self, total_batches, save_attn_path=None, layer_idx=-1):
-        """Process accumulated self-attention weights."""
-        return process_full_attention_heads(self.attn_layers, total_batches, save_attn_path, self.get_sequence_length(), layer_idx=layer_idx)
-    
+        """Mean (H, L, L) attention over all ROI passes; cleans up collection state."""
+        avg_attn = self._attn_sum / self._attn_count if self._attn_count > 0 else None
+        if avg_attn is not None and save_attn_path is not None:
+            np.save('./models/saved_models/saved_heads/' + save_attn_path, avg_attn.numpy())
+        for layer in self.attn_layers:
+            layer.store_attn = False
+        self._attn_sum, self._attn_count = None, 0
+        return avg_attn
+
+    def _encode_tokens(self, gene_expr):
+        """Gene token embeddings (+ register tokens) through the attention layers: (B, R + G, d_model)."""
+        x = self.encode_region(gene_expr)  # (B, num_shared_genes, d_model)
+        if self.n_register_tokens > 0:
+            x = torch.cat([self.register_tokens.expand(x.size(0), -1, -1).to(x.dtype), x], dim=1)
+        for layer in self.attn_layers:
+            x = layer(x)  # Self-attention: Q, K, V all from same sequence
+        return x
+
+    def _encode_roi(self, gene_expr):
+        """One ROI: tokens -> attention -> drop registers -> pool. Accumulates stored attention when collecting."""
+        x = self._encode_tokens(gene_expr)
+        if getattr(self, '_attn_count', None) is not None and getattr(self, '_attn_layer_idx', None) is not None:
+            attn = self.attn_layers[self._attn_layer_idx].last_attn_weights
+            if self.attn_layers[self._attn_layer_idx].store_attn and attn is not None:
+                batch_sum = attn.sum(dim=0)
+                self._attn_sum = batch_sum if self._attn_sum is None else self._attn_sum + batch_sum
+                self._attn_count += attn.size(0)
+        if self.pooling_mode == 'register':
+            return x[:, 0]  # (B, d_model): the readout token
+        return self.apply_pooling(x[:, self.n_register_tokens:])
+
+    def region_attention(self, gene_expr, layers=None, batch_size=512):
+        """Exact per-region attention for the chosen layers (default: all), value norms and pooled region embeddings
+        (call on the uncompiled encoder). See smt_utils.collect_region_attention; token order is [registers, genes]."""
+        out = collect_region_attention(self, self.attn_layers, self._encode_roi, gene_expr, layers, batch_size)
+        out['n_register_tokens'] = self.n_register_tokens
+        return out
+
     def forward(self, gene_expr_i, gene_expr_j, coords_i=None, coords_j=None):
         """
         Forward pass with independent ROI processing and pooling.
@@ -908,26 +967,9 @@ class SelfAttentionGeneVecEncoder(BaseGeneVecEncoder):
         Returns:
             combined_repr: (B, combined_dim) - combined ROI representation
         """
-        # --- Process ROI i ---
-        # Encode region to gene token embeddings
-        embeddings_i = self.encode_region(gene_expr_i)  # (B, num_shared_genes, d_model)
-
-        # Apply self-attention layers
-        x_i = embeddings_i
-        for layer in self.attn_layers:
-            x_i = layer(x_i)  # Self-attention: Q, K, V all from same sequence
-
-        # Pool the output for ROI i
-        roi_i_repr = self.apply_pooling(x_i)
-
-        # --- Process ROI j ---
-        embeddings_j = self.encode_region(gene_expr_j)  # (B, num_shared_genes, d_model)
-        x_j = embeddings_j
-        for layer in self.attn_layers:
-            x_j = layer(x_j)  # Self-attention: Q, K, V all from same sequence
-
-        # Pool the output for ROI j
-        roi_j_repr = self.apply_pooling(x_j)
+        # Process each ROI independently with the same encoder
+        roi_i_repr = self._encode_roi(gene_expr_i)
+        roi_j_repr = self._encode_roi(gene_expr_j)
 
         # Combine ROI representations
         if self.roi_combination == 'concat':
@@ -954,7 +996,8 @@ class SelfAttentionGeneVecModel(BaseTransformerModel):
                  use_alibi=False, transformer_dropout=0.1, dropout_rate=0.1, 
                  learning_rate=0.001, weight_decay=0.0, batch_size=512, epochs=100, 
                  aug_prob=0.0, num_workers=2, prefetch_factor=2, cosine_lr=False, aug_style='linear_decay',
-                 lambda_sym=0.1, genevec_type='gene2vec', roi_combination='concat'):
+                 lambda_sym=0.1, genevec_type='gene2vec', roi_combination='concat',
+                 n_register_tokens=0, register_init_std=0.02):
         
         super().__init__(input_dim, learning_rate, weight_decay, batch_size, epochs, 
                         num_workers, prefetch_factor, d_model, nhead, num_layers, 
@@ -964,6 +1007,7 @@ class SelfAttentionGeneVecModel(BaseTransformerModel):
         self.expression_bins = expression_bins
         self.pooling_mode = pooling_mode
         self.use_alibi = use_alibi
+        self.n_register_tokens = n_register_tokens
         self.cosine_lr = cosine_lr
         self.valid_genes = region_pair_dataset.valid_genes
         self.lambda_sym = lambda_sym
@@ -987,6 +1031,8 @@ class SelfAttentionGeneVecModel(BaseTransformerModel):
             pooling_mode=pooling_mode,
             genevec_type=genevec_type,
             roi_combination=roi_combination,
+            n_register_tokens=n_register_tokens,
+            register_init_std=register_init_std,
             device=self.device
         )
         self.encoder = torch.compile(self.encoder)
@@ -1021,8 +1067,9 @@ class SelfAttentionGeneVecModel(BaseTransformerModel):
         x_i, x_j = torch.chunk(x, chunks=2, dim=1)  # Each: (B, num_genes)
         coords_i, coords_j = torch.chunk(coords, chunks=2, dim=1)  # Each: (B, 3)
         
-        # Process through self-attention encoder
-        combined_repr = self.encoder(x_i, x_j, coords_i, coords_j)  # (B, combined_dim)
+        # Process through self-attention encoder (eager while collecting attention: stored weights are side effects)
+        encoder = getattr(self.encoder, '_orig_mod', self.encoder) if self.store_attn else self.encoder
+        combined_repr = encoder(x_i, x_j, coords_i, coords_j)  # (B, combined_dim)
         
         # Predict connectivity via MLP head
         y_pred = self.output_layer(self.deep_layers(combined_repr))

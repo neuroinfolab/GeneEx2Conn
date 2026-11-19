@@ -90,7 +90,8 @@ class FlashAttentionBlock(nn.Module):
         self.ffn_norm = nn.LayerNorm(d_model)
         
         self.store_attn = False
-        self.last_attn_weights = None
+        self.last_attn_weights = None   # (B, H, L, L) when store_attn
+        self.last_value_norms = None    # (B, H, L) = ||v_hk||, for norm-based attention (Kobayashi et al. 2020)
         self.use_alibi = use_alibi
 
         if use_alibi:
@@ -146,8 +147,12 @@ class FlashAttentionBlock(nn.Module):
                 q = self.split_heads(q)
                 k = self.split_heads(k)
                 v = self.split_heads(v)
-                attn_output, attn_weights = scaled_dot_product_attention_with_weights(q, k, v, dropout_p=0.0, is_causal=False)
-                self.last_attn_weights = attn_weights.detach().cpu()
+                # Same ALiBi bias that flash_attn applies, so stored weights are the weights the model uses
+                attn_bias = alibi_bias(self.alibi_slopes, q.size(-2), k.size(-2)) if self.use_alibi else None
+                attn_output, attn_weights = scaled_dot_product_attention_with_weights(q, k, v, dropout_p=0.0, is_causal=False, attn_bias=attn_bias)
+                self.last_attn_weights = attn_weights.detach().float().cpu()
+                # No output projection after attention here, so ||A_qk * v_k|| is the exact contribution norm of k to q
+                self.last_value_norms = v.detach().float().norm(dim=-1).cpu()
                 attn_output = self.merge_heads(attn_output)
             else:
                 qkv = qkv.view(x.size(0), x.size(1), 3, self.nhead, self.head_dim)
@@ -238,20 +243,33 @@ class SymmetricLoss(nn.Module):
         return total_loss
 
 # === CORE TRANSFORMER HELPER FUNCS === #
-def scaled_dot_product_attention_with_weights(query, key, value, dropout_p=0.0, is_causal=False, scale=None, apply_dropout=False):
-    """Helper function to compute attention output and weights at inference"""
+def alibi_bias(slopes, seqlen_q, seqlen_k):
+    """ALiBi bias as flash_attn applies it for non-causal attention: -slope_h * |i + seqlen_k - seqlen_q - j|.
+    Returns (H, seqlen_q, seqlen_k), float32, on the slopes' device."""
+    i = torch.arange(seqlen_q, device=slopes.device).view(-1, 1)
+    j = torch.arange(seqlen_k, device=slopes.device).view(1, -1)
+    dist = (i + seqlen_k - seqlen_q - j).abs().float()
+    return -slopes.float().view(-1, 1, 1) * dist
+
+def scaled_dot_product_attention_with_weights(query, key, value, dropout_p=0.0, is_causal=False, scale=None, apply_dropout=False, attn_bias=None):
+    """Helper function to compute attention output and weights at inference.
+    attn_bias: optional additive bias broadcastable to (B, H, L_q, L_k), e.g. alibi_bias(...)."""
     # similar to https://pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html#torch.nn.functional.scaled_dot_product_attention for inference
     scale_factor = 1 / math.sqrt(query.size(-1)) if scale is None else scale
     scores = torch.matmul(query, key.transpose(-2, -1)) * scale_factor
+    if attn_bias is not None:
+        scores = scores.float() + attn_bias
     weights = torch.softmax(scores, dim=-1)
     weights = F.dropout(weights, p=dropout_p, training=apply_dropout)
     output = torch.matmul(weights, value)
     return output, weights
 
-def scaled_dot_product_cross_attention_with_weights(query, key, value, dropout_p=0.0, scale=None, apply_dropout=False):
+def scaled_dot_product_cross_attention_with_weights(query, key, value, dropout_p=0.0, scale=None, apply_dropout=False, attn_bias=None):
     """Helper function to compute cross-attention output and weights at inference"""
     scale_factor = 1 / math.sqrt(query.size(-1)) if scale is None else scale
     scores = torch.matmul(query, key.transpose(-2, -1)) * scale_factor
+    if attn_bias is not None:
+        scores = scores.float() + attn_bias
     weights = torch.softmax(scores, dim=-1)
     weights = F.dropout(weights, p=dropout_p, training=apply_dropout)
     output = torch.matmul(weights, value)
@@ -428,6 +446,35 @@ def collect_full_attention_heads(encoder_layers, save_attn_path=None, layer_idx=
     target_layer = encoder_layers[layer_idx]
     target_layer.store_attn = True
     return None
+
+@torch.no_grad()
+def collect_region_attention(encoder, blocks, encode_fn, X, layers=None, batch_size=256):
+    """Exact per-region attention from FlashAttentionBlocks, one pass per region (use on an uncompiled encoder).
+
+    encode_fn(x_batch) -> (B, D) region embedding; it must run x_batch through `blocks`. Returns CPU float32 tensors:
+    'attn' (N, nL, H, L, L) with rows summing to 1, 'value_norms' (N, nL, H, L) = ||v_hk||, 'embeddings' (N, D),
+    'alibi_slopes' (nL, H) (zeros without ALiBi), and 'layers' (the block indices kept).
+    """
+    layers = list(range(len(blocks))) if layers is None else [l % len(blocks) for l in layers]
+    was_training = encoder.training
+    encoder.eval()
+    prev = [b.store_attn for b in blocks]
+    for l in layers:
+        blocks[l].store_attn = True
+    attn, vnorm, emb = [], [], []
+    try:
+        for s in range(0, X.shape[0], batch_size):
+            emb.append(encode_fn(X[s:s + batch_size]).float().cpu())
+            attn.append(torch.stack([blocks[l].last_attn_weights for l in layers], dim=1))
+            vnorm.append(torch.stack([blocks[l].last_value_norms for l in layers], dim=1))
+    finally:
+        for b, p in zip(blocks, prev):
+            b.store_attn = p
+        encoder.train(was_training)
+    H = attn[0].shape[2]
+    slopes = torch.stack([blocks[l].alibi_slopes.float().cpu() if blocks[l].use_alibi else torch.zeros(H) for l in layers])
+    return {'attn': torch.cat(attn), 'value_norms': torch.cat(vnorm), 'embeddings': torch.cat(emb),
+            'alibi_slopes': slopes, 'layers': layers}
 
 def collect_full_cross_attention_heads(encoder_layers, save_attn_path=None, layer_idx=-1):
     """Enable full cross-attention head collection for the target layer"""

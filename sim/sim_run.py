@@ -1,6 +1,7 @@
 import sys
 import os
 import argparse
+import json
 from env.imports import *
 from sim.sim import Simulation
 import multiprocessing as mp
@@ -32,7 +33,12 @@ def single_sim_run(
     use_gpu=True, 
     null_model='none',
     save_model=None,
-    use_folds=[0, 1, 2, 3]
+    use_folds=[0, 1, 2, 3],
+    model_overrides=None,
+    wandb_tags=None,
+    save_preds=None,
+    init_seed=None,
+    gene_norm=None
 ):
     """
     Runs a single simulation for a given feature type and model configuration.
@@ -119,7 +125,21 @@ def single_sim_run(
         Options: 'none', 'random', 'spatial'
     
     save_model : str, optional
-        Name of model to save. Saves to models/saved_models/. Default: None
+        Name of model to save. Saves to models/saved_models/<name>.pt, or to <name> itself if it ends in .pt. Default: None
+
+    model_overrides : dict, optional
+        Hyperparameters applied on top of the best/sweep config (e.g. {'nhead': 1, 'num_layers': 1}). Default: None
+
+    wandb_tags : list of str, optional
+        Extra W&B tags for the final_eval run. Default: None
+
+    save_preds : str, optional
+        npz path for each fold's train/test predictions, targets and region pairs; '{fold}', '{seed}' and '{cv}'
+        are filled in. Default: None
+
+    init_seed : int, optional
+        Seed for model initialisation and training order only (the split keeps random_seed): seed replicates on a
+        fixed split. Default: None (random_seed governs everything)
     """
     
     start_time = time.time()
@@ -143,7 +163,12 @@ def single_sim_run(
                     gpu_acceleration=use_gpu,
                     skip_cv=skip_cv,
                     null_model=null_model,
-                    save_model=save_model
+                    save_model=save_model,
+                    model_overrides=model_overrides,
+                    wandb_tags=wandb_tags,
+                    save_preds=save_preds,
+                    init_seed=init_seed,
+                    gene_norm=gene_norm
                 )
     
     if search_method[0] == 'wandb':
@@ -174,6 +199,15 @@ if __name__ == "__main__":
     parser.add_argument('--null_model', help='Override null model type from config')
     parser.add_argument('--use_folds', nargs='+', type=int, help='Override use folds from config')
     parser.add_argument('--sort_genes', help='Override sort genes from config')
+    parser.add_argument('--connectome_target', help='Override connectome target from config')
+    parser.add_argument('--dataset', help='Override dataset from config (HCP, UKBB, ...)')
+    parser.add_argument('--init_seed', type=int, help='Seed for model init + training order only (split keeps random_seed)')
+    parser.add_argument('--save_model', help='Override save_model from config (name, or a path ending in .pt)')
+    parser.add_argument('--cv_type', help='Override cv_type from config (random, spatial, ...)')
+    parser.add_argument('--model_overrides', help='JSON dict merged over the config model_overrides, e.g. \'{"sc_loss": "mse"}\'')
+    parser.add_argument('--wandb_tags', nargs='+', help='Extra W&B tags, appended to the config wandb_tags')
+    parser.add_argument('--save_preds', help="Override save_preds from config (npz path; {fold}, {seed}, {cv} filled in)")
+    parser.add_argument('--gene_norm', help="Per-gene renormalisation across parcels: srs | zscore (default: none)")
 
     args = parser.parse_args()
 
@@ -197,6 +231,24 @@ if __name__ == "__main__":
         config['use_folds'] = args.use_folds
     if args.sort_genes:
         config['sort_genes'] = args.sort_genes
+    if args.connectome_target:
+        config['connectome_target'] = args.connectome_target
+    if args.dataset:
+        config['dataset'] = args.dataset
+    if args.init_seed is not None:
+        config['init_seed'] = args.init_seed
+    if args.save_model:
+        config['save_model'] = args.save_model
+    if args.cv_type:
+        config['cv_type'] = args.cv_type
+    if args.model_overrides:
+        config['model_overrides'] = {**(config.get('model_overrides') or {}), **json.loads(args.model_overrides)}
+    if args.wandb_tags:
+        config['wandb_tags'] = list(config.get('wandb_tags') or []) + args.wandb_tags
+    if args.save_preds:
+        config['save_preds'] = args.save_preds
+    if args.gene_norm:
+        config['gene_norm'] = None if args.gene_norm == 'none' else args.gene_norm
 
     print(f"Running simulation with config: {args.config}")
     print(f"Model type: {config['model_type']}")

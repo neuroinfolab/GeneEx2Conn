@@ -454,7 +454,7 @@ def swap_batch_with_strong_edges(dataset, allowed_indices, batch_size, strong_th
 
 
 class RegionPairDataset(Dataset):
-    def __init__(self, X, Y, coords, valid2true_mapping, dataset, parcellation, valid_genes):
+    def __init__(self, X, Y, coords, valid2true_mapping, dataset, parcellation, valid_genes, target=None):
         self.X = torch.tensor(X, dtype=torch.float32)
         self.Y = torch.tensor(Y, dtype=torch.float32)
         self.coords = torch.tensor(coords, dtype=torch.float32)
@@ -484,7 +484,17 @@ class RegionPairDataset(Dataset):
             data_dir = '/scratch/asr655/neuroinformatics/GeneEx2Conn_data/HCP1200/HCP1200_fMRI/npy/'
         elif self.dataset == 'BHA2':
             data_dir = f'/scratch/asr655/neuroinformatics/GeneEx2Conn_data/BHA2/{parcellation}/npy'
-        self.connectomes = np.load(f'{data_dir}/connectomes_upper.npy', allow_pickle=True)
+        if self.dataset == 'HCP' and str(target).startswith('SC_QSI'):
+            # individual QSIRecon SC (log1p), on the population target's [0, 1] scale, so target augmentation draws
+            # subjects of the same population the target averages (as for FC)
+            from data.data_load import qsirecon_sc_dir
+            data_dir = qsirecon_sc_dir(parcellation, target)
+            scale = np.load(f'{data_dir}/population_mean.npy').max()
+            self.connectomes = np.load(f'{data_dir}/connectomes_upper.npy') / np.float32(scale)
+        else:
+            if self.dataset == 'HCP' and str(target).startswith('SC'):
+                print(f'WARNING: individual connectomes for target {target} are FC; do not use target augmentation')
+            self.connectomes = np.load(f'{data_dir}/connectomes_upper.npy', allow_pickle=True)
         self.masks = np.load(f'{data_dir}/masks.npy', allow_pickle=True)
         self.subject_ids = np.load(f'{data_dir}/subject_ids.npy', allow_pickle=True)
         self.upper_tri_map = np.load(f'{data_dir}/upper_triangle_index_map.npy', allow_pickle=True)

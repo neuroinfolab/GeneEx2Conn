@@ -65,7 +65,7 @@ def get_iPA_masks(parcellation):
 
     return hemi_mask_list, subcort_mask_list, n_cortical
 
-def load_transcriptome(parcellation='S456', gene_list='0.2', dataset='AHBA', run_PCA=None, omit_subcortical=False, hemisphere='both', impute_strategy='mirror_interpolate', sort_genes='refgenome', return_valid_genes=False, null_model='none', random_seed=42):
+def load_transcriptome(parcellation='S456', gene_list='0.2', dataset='AHBA', run_PCA=None, omit_subcortical=False, hemisphere='both', impute_strategy='mirror_interpolate', sort_genes='refgenome', return_valid_genes=False, null_model='none', random_seed=42, gene_norm=None):
     """
     Load transcriptome data with optional PCA reduction.
     
@@ -81,6 +81,9 @@ def load_transcriptome(parcellation='S456', gene_list='0.2', dataset='AHBA', run
         impute_strategy (str): How to impute missing values ('mirror', 'interpolate', 'mirror_interpolate'). Default: None (otherwise: 'mirror_interpolate' recommended)
         sort_genes (str): Sort genes based on reference genome order 'refgenome', or by mean expression across brain 'expression', or alphabetically (None). Default: 'expression'
         null_model (str): Shuffle gene expression data as in spin test null model. Default: none, spin, random
+        gene_norm (str): Opt-in per-gene renormalisation across all parcels before PCA, region subsetting and nulls:
+            None (default, unchanged), 'srs' (abagen scaled robust sigmoid) or 'zscore'. NaN parcels stay NaN.
+            Matches inputs normalised per gene across regions, e.g. mouse ISH for cross-species transfer (NI talk Ch7).
     Returns
         np.ndarray: Processed gene expression data
     """
@@ -135,6 +138,8 @@ def load_transcriptome(parcellation='S456', gene_list='0.2', dataset='AHBA', run
                         set(abagen.fetch_gene_group('oligodendrocyte')), # 1.6k genes
                         set(abagen.fetch_gene_group('synaptome')), # 1.7k genes
                         set(abagen.fetch_gene_group('layers'))) # 45 genes
+        elif gene_list == 'mouse_orth': # human 0.2 genes with a 1:1 mouse ortholog measured by Allen ISH in all 77 cross-species test ROIs (NI talk Ch7)
+            genes_list = pd.read_csv('./data/enigma/gene_lists/mouse_orth_r0.2_gozzi77.txt', header=None)[0].tolist()
         elif gene_list == 'lake_shared': # ~500 genes
             genes_list = pd.read_csv('./data/enigma/gene_lists/lake_shared.txt', header=None)[0].tolist()
     
@@ -191,6 +196,10 @@ def load_transcriptome(parcellation='S456', gene_list='0.2', dataset='AHBA', run
             return genes_data, genes_list
         else:
              genes_data = np.array(genes_data[valid_genes])
+
+        # Opt-in per-gene renormalisation across parcels (before PCA, region subsetting and nulls)
+        if gene_norm is not None:
+            genes_data = _normalize_genes_across_regions(genes_data, gene_norm)
 
         # Apply PCA if specified
         if run_PCA is not None:
@@ -277,6 +286,24 @@ def load_transcriptome(parcellation='S456', gene_list='0.2', dataset='AHBA', run
         
         return genes_data
 
+def _normalize_genes_across_regions(genes_data, gene_norm):
+    """Normalise each gene (column) across parcels (rows); rows with NaNs are left as NaN.
+
+    gene_norm: 'srs' (abagen scaled robust sigmoid, as abagen's default gene normalisation) or 'zscore'.
+    """
+    X = np.asarray(genes_data, dtype=float)
+    ok = ~np.isnan(X).any(axis=1)
+    out = np.full_like(X, np.nan)
+    if gene_norm == 'srs':
+        from abagen.correct import normalize_expression
+        out[ok] = normalize_expression(pd.DataFrame(X[ok]), norm='srs').to_numpy()
+    elif gene_norm == 'zscore':
+        out[ok] = (X[ok] - X[ok].mean(axis=0)) / X[ok].std(axis=0)
+    else:
+        raise ValueError(f"gene_norm must be None, 'srs' or 'zscore', got {gene_norm!r}")
+    return out
+
+
 def load_cell_types(parcellation='S456', omit_subcortical=True, ref_dataset='Jorstad'):
     """
     Load cell type data for Schaefer 400 parcellation
@@ -302,6 +329,19 @@ def load_cell_types(parcellation='S456', omit_subcortical=True, ref_dataset='Jor
         return padded
         
     return cell_types
+
+QSIRECON_SC_ROOT = '/scratch/asr655/neuroinformatics/GeneEx2Conn_data/HCP1200/HCP1200_DTI/npy_qsirecon'
+
+
+QSIRECON_SC_METRICS = {'SC_QSI': 'sift_radius2_count',                 # SIFT2 streamline count (default)
+                       'SC_QSI_INVVOL': 'sift_invnodevol_radius2_count'}  # same, / node volume (Conn2Conn default)
+
+
+def qsirecon_sc_dir(parcellation, measure='SC_QSI'):
+    """Directory of the QSIRecon SC files for measure 'SC_QSI', 'SC_QSI_INVVOL' or 'SC_QSI_<metric>'."""
+    metric = QSIRECON_SC_METRICS.get(measure, measure[len('SC_QSI_'):])
+    return f'{QSIRECON_SC_ROOT}/{parcellation}/{metric}'
+
 
 def load_connectome(parcellation='S456', omit_subcortical=False, dataset='UKBB', measure='FC', spectral=None, hemisphere='both', include_labels=False, diag=0, binarize=False):
     """
@@ -359,6 +399,12 @@ def load_connectome(parcellation='S456', omit_subcortical=False, dataset='UKBB',
                 matrix = np.array(pd.read_csv(f'./data/HCP1200/HCP1200_{parcellation}_FC_focal_exp_decay_residual.csv', header=None))
             elif measure == 'SC':
                 matrix = np.log1p(loadmat(f'./data/HCP1200/4{parcellation}_DTI_count.mat')['connectivity'])
+                matrix = matrix / matrix.max()
+            elif measure.startswith('SC_QSI'):
+                # QSIRecon population mean of per-subject log1p(<metric>) (data/build_hcp_sc_qsirecon.py), scaled to [0, 1].
+                # 'SC_QSI' = sift_radius2_count, 'SC_QSI_INVVOL' = sift_invnodevol_radius2_count (volume-normalized;
+                # strongly skewed after log1p), 'SC_QSI_<metric>' = any other QSIRecon metric.
+                matrix = np.load(f'{qsirecon_sc_dir(parcellation, measure)}/population_mean.npy')
                 matrix = matrix / matrix.max()
         else:
             raise ValueError("HCP only supports S100/S156/S400/S456 parcellation")
