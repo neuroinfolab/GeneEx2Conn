@@ -8,7 +8,8 @@ from data.cv_split import (
     CommunityCVSplit, 
     SubnetworkCVSplit,
     SpatialCVSplit, 
-    LobeCVSplit
+    LobeCVSplit,
+    IdentityMappedSplit
 )
 
 from data.data_utils import (
@@ -88,7 +89,7 @@ class Simulation:
                  omit_subcortical=False, dataset='UKBB', parcellation='S456', impute_strategy='mirror_interpolate', sort_genes='expression', 
                  gene_list='0.2', hemisphere='both', train_shared_regions=False, test_shared_regions=False, 
                  connectome_target='FC', skip_cv=False, null_model=False, save_model=None,
-                 model_overrides=None, wandb_tags=None, save_preds=None, init_seed=None, gene_norm=None):
+                 model_overrides=None, wandb_tags=None, save_preds=None, init_seed=None, gene_norm=None, sweep_config=None, split_from_true=False):
         """
         Initialization of simulation parameters
         """
@@ -110,6 +111,8 @@ class Simulation:
         self.save_preds = save_preds  # opt-in: npz path per fold ({fold}, {seed}, {cv} are filled in)
         self.init_seed = init_seed  # opt-in: reseed model init + training order only; the split keeps random_seed
         self.gene_norm = gene_norm  # opt-in: per-gene renormalisation across parcels ('srs' | 'zscore'), see load_transcriptome
+        self.sweep_config = sweep_config  # opt-in: sweep yml path replacing models/configs/<model>_sweep_config.yml
+        self.split_from_true = split_from_true  # opt-in: null runs use the true-expression run's train / test regions
         self.results = []
     
     def load_data(self):
@@ -190,6 +193,23 @@ class Simulation:
         elif self.cv_type == 'lobe':
             self.lobe_labels = load_lobe_labels(parcellation=self.parcellation, omit_subcortical=self.omit_subcortical)[self.valid_indices]
             self.cv_obj = LobeCVSplit(self.X, self.Y, self.lobe_labels)
+        if self.split_from_true and self.null_model not in (None, False, 'none'):
+            # Spinning moves the unsampled region, so the null run's valid regions (and index-based split) differ from the
+            # true run's. Build the split on the true-expression regions and map it by region identity (opt-in).
+            if self.cv_type not in ('random', 'spatial'):
+                raise ValueError('split_from_true supports random and spatial splits')
+            X_true = load_transcriptome(parcellation=self.parcellation, omit_subcortical=self.omit_subcortical, gene_list=self.gene_list,
+                                        hemisphere=self.hemisphere, impute_strategy=self.impute_strategy, sort_genes=self.sort_genes,
+                                        null_model='none', random_seed=self.random_seed, gene_norm=self.gene_norm)
+            ref_valid = np.flatnonzero(~np.isnan(X_true).all(axis=1))
+            Y_dummy = np.zeros((len(ref_valid), 1))  # the split classes only index Y when building folds
+            if self.cv_type == 'random':
+                ref = RandomCVSplit(X_true[ref_valid], Y_dummy, num_splits=4, shuffled=True, use_random_state=True, random_seed=self.random_seed)
+            else:
+                coords = load_coords(parcellation=self.parcellation, omit_subcortical=self.omit_subcortical, hemisphere=self.hemisphere)
+                ref = SpatialCVSplit(X_true[ref_valid], Y_dummy, coords[ref_valid], num_splits=4, random_seed=self.random_seed)
+            self.cv_obj = IdentityMappedSplit(ref, ref_valid, np.flatnonzero(self.valid_indices))
+            print(f'split_from_true: test regions per fold {[len(te) for _, te in self.cv_obj.split()]}')
 
     def expand_data_torch(self):
         """
@@ -264,7 +284,7 @@ class Simulation:
         inner_cv_obj = SubnetworkCVSplit(train_indices, train_network_dict)
 
         if self.skip_cv:
-            sweep_config_path = os.path.join(absolute_root_path, 'models', 'configs', f'{self.model_type}_sweep_config.yml')
+            sweep_config_path = self.sweep_config or os.path.join(absolute_root_path, 'models', 'configs', f'{self.model_type}_sweep_config.yml')
             best_config = load_best_parameters(sweep_config_path, input_dim=input_dim)
             best_val_loss = 0.0 # no CV --> no best val loss
         else:
@@ -299,9 +319,15 @@ class Simulation:
             api = wandb.Api()
             sweep = api.sweep(f"alexander-ratzan-new-york-university/gx2conn/{sweep_id}")
             best_run = sweep.best_run()
+            if 'mean_val_loss' not in best_run.summary:  # best_run() can return a run without the metric (unsynced or
+                # crashed agent run); fall back to the minimum over the sweep's runs that logged it (NI talk Ch6)
+                scored = [r for r in sweep.runs if 'mean_val_loss' in r.summary]
+                if not scored:
+                    raise RuntimeError(f'sweep {sweep_id}: no run logged mean_val_loss')
+                best_run = min(scored, key=lambda r: r.summary['mean_val_loss'])
             wandb.teardown()
 
-            best_val_loss = best_run.summary.mean_val_loss # can change to mean_val_pearson
+            best_val_loss = best_run.summary['mean_val_loss'] # can change to mean_val_pearson
             best_config = best_run.config
         
         if self.model_overrides:
@@ -314,6 +340,9 @@ class Simulation:
         # with model_overrides={'sc_loss': 'mse'}. Dense SC_QSI targets keep MSE. Sweeps do not apply this default.
         if self.connectome_target == 'SC' and 'sc_loss' in inspect.signature(ModelClass.__init__).parameters:
             best_config = {'sc_loss': 'hurdle', **best_config}
+        # SC targets fit distance decay with a free amplitude (SC does not reach 1 at d = 0); FC keeps the NeurIPS form
+        if self.connectome_target.startswith('SC') and 'free_amplitude' in inspect.signature(ModelClass.__init__).parameters:
+            best_config = {'free_amplitude': True, **best_config}
         print('BEST CONFIG', best_config)
 
         if 'pls' in self.model_type or 'pca' in self.model_type:
@@ -325,7 +354,7 @@ class Simulation:
             
         return best_model, best_val_loss, best_config, sweep_id
 
-    def _save_fold_preds(self, evaluator, model, fold_idx, train_pairs, test_pairs):
+    def _save_fold_preds(self, evaluator, model, fold_idx, train_pairs, test_pairs, loaders=None):
         """Write train/test predictions, targets and region pairs (indices into the valid regions) to save_preds."""
         path = str(self.save_preds).format(fold=fold_idx, seed=self.random_seed, cv=self.cv_type)
         os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
@@ -334,6 +363,8 @@ class Simulation:
         for split, pairs in (('train', train_pairs), ('test', test_pairs)):
             y_true, y_pred = evaluator.preds[split]
             out.update({f'{split}_true': y_true, f'{split}_pred': y_pred, f'{split}_pairs': pairs})
+            if loaders and getattr(model, 'exist_layer', None) is not None:  # two-head SMT: existence probabilities
+                out[f'{split}_exist_prob'] = model.predict_existence(loaders[split])
         crit = getattr(model, 'criterion', None)
         if hasattr(crit, 'tau'):
             out.update(hurdle_tau=float(crit.tau.detach().cpu()), hurdle_temp=float(crit.temperature.detach().cpu()))
@@ -360,7 +391,7 @@ class Simulation:
                 sweep_id = None
                 if (search_method[0] == 'wandb' or track_wandb) and not self.skip_cv:  # skip_cv reads best_parameters, no sweep needed
                     input_dim = self.region_pair_dataset.X_expanded[0].shape[0]
-                    sweep_config_path = os.path.join(absolute_root_path, 'models', 'configs', f'{self.model_type}_sweep_config.yml')
+                    sweep_config_path = self.sweep_config or os.path.join(absolute_root_path, 'models', 'configs', f'{self.model_type}_sweep_config.yml')
                     sweep_config = load_sweep_config(sweep_config_path, input_dim=input_dim)
                     sweep_id = wandb.sweep(sweep=sweep_config, project="gx2conn")
                     print('Initialized sweep with ID:', sweep_id)
@@ -452,7 +483,8 @@ class Simulation:
                 train_metrics = evaluator.get_train_metrics()
                 test_metrics = evaluator.get_test_metrics()
                 if self.save_preds:
-                    self._save_fold_preds(evaluator, best_model, fold_idx, train_region_pairs, test_region_pairs)
+                    self._save_fold_preds(evaluator, best_model, fold_idx, train_region_pairs, test_region_pairs,
+                                          loaders=dict(train=train_loader, test=test_loader))
                 print('BEST VAL SCORE', best_val_score)
                 print('BEST MODEL HYPERPARAMS', best_model.get_params() if hasattr(best_model, 'get_params') else extract_model_params(best_model))
 

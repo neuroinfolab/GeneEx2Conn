@@ -478,6 +478,10 @@ class RegionPairDataset(Dataset):
     
         # Load individualized connectomes
         self.dataset = dataset
+        self.exist_expanded = None
+        if self.dataset not in ('UKBB', 'HCP', 'BHA2'):  # no individual connectomes (e.g. mouse, NI talk Ch6):
+            self.connectomes = self.masks = self.subject_ids = self.upper_tri_map = None  # target aug unavailable
+            return
         if self.dataset == 'UKBB':
             data_dir = '/scratch/asr655/neuroinformatics/GeneEx2Conn_data/Penn_UKBB_data/npy/S456'
         elif self.dataset == 'HCP':
@@ -491,6 +495,11 @@ class RegionPairDataset(Dataset):
             data_dir = qsirecon_sc_dir(parcellation, target)
             scale = np.load(f'{data_dir}/population_mean.npy').max()
             self.connectomes = np.load(f'{data_dir}/connectomes_upper.npy') / np.float32(scale)
+            # population edge-existence label per expanded pair (fraction of subjects with the edge), for the
+            # two-head SMT's BCE term; global, so target augmentation of the strength target leaves it unchanged
+            frac = np.load(f'{data_dir}/consensus_frac.npy')
+            te = self.true_indices_expanded
+            self.exist_expanded = torch.tensor(frac[te[:, 0], te[:, 1]], dtype=torch.float32)
         else:
             if self.dataset == 'HCP' and str(target).startswith('SC'):
                 print(f'WARNING: individual connectomes for target {target} are FC; do not use target augmentation')

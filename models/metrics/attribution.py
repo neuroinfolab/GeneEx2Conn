@@ -71,3 +71,59 @@ def region_integrated_gradients(model, X, baseline, coords=None, steps=32, batch
         completeness[i] = (ig.sum(dim=1) - (f_x - f_b)).abs().mean().item()
         delta[i] = (f_x - f_b).abs().mean().item()
     return {'ig_signed': ig_signed, 'ig_abs': ig_abs, 'completeness': completeness, 'delta': delta}
+
+
+def edge_integrated_gradients(model, X, pairs, baseline, coords=None, steps=32, batch_size=8192, token_size=None,
+                              device='cuda'):
+    """Per-edge integrated gradients of f([x_i, x_j]) with respect to both regions' inputs.
+
+    The path runs from (baseline, baseline) to (x_i, x_j), so attributions to both halves sum (approximately) to
+    f(x_i, x_j) - f(b, b). With token_size, attributions are summed within consecutive feature tokens on the fly
+    (e.g. 60 genes for the SMT), which keeps the output small for many edges.
+
+    Args:
+        model: pairwise model, forward(x (B, 2F), coords (B, 6), idx (B,)) -> (B,). Put in eval mode by this function.
+        X: (N, F) region features; pairs: (P, 2) region indices (i, j); baseline: (F,) reference input.
+        coords: optional (N, 3) region coordinates; zeros otherwise.
+    Returns:
+        dict of numpy arrays: 'abs' and 'signed' (P, 2F) or, with token_size, (P, 2F / token_size): |IG| and IG summed
+        per token, region i's features first; 'completeness' (P,) |sum IG - (f(x) - f(b, b))|; 'delta' (P,).
+    """
+    model.eval()
+    X = torch.as_tensor(np.asarray(X), dtype=torch.float32, device=device)
+    b = torch.as_tensor(np.asarray(baseline), dtype=torch.float32, device=device)
+    pairs = torch.as_tensor(np.asarray(pairs), dtype=torch.long, device=device)
+    N, F = X.shape
+    C = torch.zeros(N, 3, device=device) if coords is None else torch.as_tensor(np.asarray(coords), dtype=torch.float32, device=device)
+    alphas = (torch.arange(steps, device=device, dtype=torch.float32) + 0.5) / steps
+    width = 2 * F // token_size if token_size else 2 * F
+    out_abs = np.zeros((len(pairs), width), dtype=np.float32)
+    out_signed = np.zeros((len(pairs), width), dtype=np.float32)
+    completeness = np.zeros(len(pairs), dtype=np.float32)
+    delta = np.zeros(len(pairs), dtype=np.float32)
+    bb = torch.cat([b, b])
+
+    def f(x, c):
+        return model(x, c, torch.zeros(len(x), dtype=torch.long, device=device)).float().reshape(-1)
+
+    per_batch = max(1, batch_size // steps)
+    for s in range(0, len(pairs), per_batch):
+        p = pairs[s:s + per_batch]
+        P = len(p)
+        x = torch.cat([X[p[:, 0]], X[p[:, 1]]], dim=1)                       # (P, 2F)
+        c = torch.cat([C[p[:, 0]], C[p[:, 1]]], dim=1)
+        diff = x - bb
+        path = (bb + alphas[:, None, None] * diff[None]).reshape(steps * P, 2 * F).requires_grad_(True)
+        (g,) = torch.autograd.grad(f(path, c.repeat(steps, 1)).sum(), path)
+        ig = g.float().view(steps, P, 2 * F).mean(dim=0) * diff               # (P, 2F)
+        with torch.no_grad():
+            d = f(x, c) - f(bb.expand(P, -1), c)
+        completeness[s:s + P] = (ig.sum(dim=1) - d).abs().cpu().numpy()
+        delta[s:s + P] = d.abs().cpu().numpy()
+        if token_size:
+            out_abs[s:s + P] = ig.abs().view(P, -1, token_size).sum(-1).cpu().numpy()
+            out_signed[s:s + P] = ig.view(P, -1, token_size).sum(-1).cpu().numpy()
+        else:
+            out_abs[s:s + P] = ig.abs().cpu().numpy()
+            out_signed[s:s + P] = ig.cpu().numpy()
+    return {'abs': out_abs, 'signed': out_signed, 'completeness': completeness, 'delta': delta}

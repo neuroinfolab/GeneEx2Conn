@@ -25,11 +25,16 @@ echo "Job ${SLURM_JOB_ID:-local} (task ${SLURM_ARRAY_TASK_ID:-0}) on $(hostname)
 # via env/imports.py -> enigmatoolbox, then fails with "GLIBC_ABI_DT_RELR not found". Preload the container's own GL
 # frontends; CUDA (libcuda from the host bind) is unaffected, and no GL context is ever created.
 GX2C_GL_PRELOAD="/usr/lib/x86_64-linux-gnu/libGLdispatch.so.0:/usr/lib/x86_64-linux-gnu/libGLX.so.0:/usr/lib/x86_64-linux-gnu/libGL.so.1:/usr/lib/x86_64-linux-gnu/libOpenGL.so.0:/usr/lib/x86_64-linux-gnu/libEGL.so.1"
+# Add-on packages that main_env's overlay lacks (e.g. phate, pycirclize) live in a scratch-side pylibs directory,
+# prepended to PYTHONPATH when present (same convention as envs/activate_env.sh). Install there with
+# pip install --no-deps --target; the shared overlay is never written.
+GX2C_PYLIBS="/scratch/asr655/envs/main_env/pylibs"
 run_main_env() {
-  local nv=""
+  local nv="" pylibs=""
   [ -n "${SLURM_JOB_GPUS:-${CUDA_VISIBLE_DEVICES:-}}" ] && nv="--nv"
+  [ -d "${GX2C_PYLIBS}" ] && pylibs="export PYTHONPATH=${GX2C_PYLIBS}:\${PYTHONPATH:-} && "
   singularity exec ${nv} --overlay "${GX2C_OVERLAY}:ro" "${GX2C_IMAGE}" /bin/bash -c \
-    "source /ext3/env.sh && export PYTHONNOUSERSITE=1 MPLBACKEND=Agg LD_PRELOAD=${GX2C_GL_PRELOAD} && cd '${GX2C_REPO}' && $*"
+    "source /ext3/env.sh && ${pylibs}export PYTHONNOUSERSITE=1 MPLBACKEND=Agg LD_PRELOAD=${GX2C_GL_PRELOAD} && cd '${GX2C_REPO}' && $*"
 }
 
 # GPU utilisation log next to the job logs; the mean is printed when the job exits

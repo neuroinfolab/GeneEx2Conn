@@ -515,3 +515,28 @@ class SubnetworkCVSplit(BaseCrossValidator):
         """Display each fold's train/test split in 3D space."""
         visualize_splits_3d(self.split(), coords, "Subnetwork Split")
 
+
+class IdentityMappedSplit:
+    """Folds and networks of a reference split, mapped by region identity into another valid-region set.
+
+    Opt-in (Simulation(split_from_true=True)): a spin-null run uses the train / test regions of the true-expression run.
+    Spinning moves the unsampled (all-NaN) region, so the two runs keep different valid regions and their index-based
+    splits otherwise refer to different regions. Regions missing from the target set are dropped.
+
+    ref_true_idx, own_true_idx: parcellation index of each valid region in the reference and in this run.
+    """
+
+    def __init__(self, ref, ref_true_idx, own_true_idx):
+        pos = {int(t): k for k, t in enumerate(own_true_idx)}
+
+        def m(idx):
+            return np.array([pos[int(ref_true_idx[i])] for i in idx if int(ref_true_idx[i]) in pos], dtype=int)
+        self.folds = [(m(tr), m(te)) for tr, te in ref.split()]
+        self.networks = {k: list(m(v)) for k, v in ref.networks.items()}
+
+    def split(self, X=None, y=None, groups=None):
+        yield from self.folds
+
+    def get_n_splits(self, X=None, y=None, groups=None):
+        return len(self.folds)
+

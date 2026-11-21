@@ -69,6 +69,17 @@ def date_days_ago(days):
     from datetime import datetime, timedelta
     return (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d')
 
+def _summary_section(summary, prefix):
+    """Metrics dict logged under `prefix`, from a nested summary ({prefix: {...}}) or a flattened one ('prefix.key').
+    The W&B client (0.18) returns gx2conn summaries flattened, so summary.get(prefix) is None and `prefix in summary`
+    is False; reading only the nested form silently drops every run."""
+    nested = summary.get(prefix)
+    if isinstance(nested, dict) and nested:
+        return dict(nested)
+    dot = prefix + '.'
+    return {k[len(dot):]: summary[k] for k in summary.keys() if k.startswith(dot)}
+
+
 def days_ago_from_date(date_str):
     """Returns how many days ago the given date (YYYY-MM-DD) was from today."""
     from datetime import datetime
@@ -109,6 +120,23 @@ def weighted_mean_and_se(values, weights):
     weighted_std = np.sqrt(weighted_var)
     
     return weighted_mean, weighted_std
+
+def nested_summary(summary):
+    """run.summary as nested dicts. Recent W&B servers return logged dicts flattened ('final_test_metrics.pearson_r');
+    older ones returned them nested ('final_test_metrics': {...}). Accept both, so callers can read either form."""
+    out = {}
+    for k in list(summary.keys()):
+        v = summary[k]
+        if '.' in k:
+            head, tail = k.split('.', 1)
+            if isinstance(out.get(head), dict) or head not in out:
+                out.setdefault(head, {})[tail] = v
+        elif isinstance(v, dict) or hasattr(v, 'items'):
+            out.setdefault(k, {}).update(dict(v.items()))
+        else:
+            out[k] = v
+    return out
+
 
 def fetch_and_summarize_wandb_runs(
     model,
@@ -195,20 +223,20 @@ def fetch_and_summarize_wandb_runs(
     run_data = []
     for run in runs:
         metrics = {}
-        summary = run.summary
+        summary = nested_summary(run.summary)  # flattened or nested W&B summaries
 
-        # Attempt to extract the pearson_r value (or set to NaN if missing)
-        pearson = summary.get("final_test_metrics", {}).get("pearson_r", np.nan)
+        test_m, train_m = _summary_section(summary, 'final_test_metrics'), _summary_section(summary, 'final_train_metrics')
 
         # Only consider runs with meaningful final_test_metrics
-        if "final_test_metrics" not in summary:
+        if not test_m:
             continue
+        pearson = test_m.get("pearson_r", np.nan)
 
-        for k, v in summary.get('final_train_metrics', {}).items():
+        for k, v in train_m.items():
             if isinstance(v, (int, float)):
                 metrics[f'train_{k}'] = v
 
-        for k, v in summary.get('final_test_metrics', {}).items():
+        for k, v in test_m.items():
             if isinstance(v, (int, float)):
                 metrics[f'test_{k}'] = v
 

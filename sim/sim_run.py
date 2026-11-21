@@ -38,7 +38,9 @@ def single_sim_run(
     wandb_tags=None,
     save_preds=None,
     init_seed=None,
-    gene_norm=None
+    gene_norm=None,
+    sweep_config=None,
+    split_from_true=False
 ):
     """
     Runs a single simulation for a given feature type and model configuration.
@@ -133,6 +135,11 @@ def single_sim_run(
     wandb_tags : list of str, optional
         Extra W&B tags for the final_eval run. Default: None
 
+    sweep_config : str, optional
+        Path of a sweep yml used instead of models/configs/<model_type>_sweep_config.yml. Default: None
+    split_from_true : bool, optional
+        Null runs use the true-expression run's train / test regions (mapped by region identity). Default: False
+
     save_preds : str, optional
         npz path for each fold's train/test predictions, targets and region pairs; '{fold}', '{seed}' and '{cv}'
         are filled in. Default: None
@@ -168,7 +175,9 @@ def single_sim_run(
                     wandb_tags=wandb_tags,
                     save_preds=save_preds,
                     init_seed=init_seed,
-                    gene_norm=gene_norm
+                    gene_norm=gene_norm,
+                    sweep_config=sweep_config,
+                    split_from_true=split_from_true
                 )
     
     if search_method[0] == 'wandb':
@@ -192,7 +201,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Run simulation with config file and optional overrides')
     parser.add_argument('config', help='Path to config file')
     parser.add_argument('--model_type', help='Override model type from config')
-    parser.add_argument('--skip_cv', type=bool, help='Override skip_cv from config')
+    parser.add_argument('--skip_cv', type=lambda v: str(v).lower() in ('1', 'true', 'yes'),
+                        help='Override skip_cv from config (true / false; type=bool would read "false" as True)')
     parser.add_argument('--n_cvs', type=int, help='Override number of CVs from config')
     parser.add_argument('--feature_type', nargs='+', help='Override feature type from config. Options: transcriptome, euclidean')
     parser.add_argument('--random_seed', type=int, help='Override random seed from config')
@@ -208,6 +218,8 @@ if __name__ == "__main__":
     parser.add_argument('--wandb_tags', nargs='+', help='Extra W&B tags, appended to the config wandb_tags')
     parser.add_argument('--save_preds', help="Override save_preds from config (npz path; {fold}, {seed}, {cv} filled in)")
     parser.add_argument('--gene_norm', help="Per-gene renormalisation across parcels: srs | zscore (default: none)")
+    parser.add_argument('--sweep_config', help='Sweep yml (path) replacing models/configs/<model_type>_sweep_config.yml')
+    parser.add_argument('--split_from_true', action='store_true', help='null runs: use the true-expression train / test regions')
 
     args = parser.parse_args()
 
@@ -249,6 +261,10 @@ if __name__ == "__main__":
         config['save_preds'] = args.save_preds
     if args.gene_norm:
         config['gene_norm'] = None if args.gene_norm == 'none' else args.gene_norm
+    if args.sweep_config:
+        config['sweep_config'] = args.sweep_config
+    if args.split_from_true:
+        config['split_from_true'] = True
 
     print(f"Running simulation with config: {args.config}")
     print(f"Model type: {config['model_type']}")

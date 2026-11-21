@@ -65,7 +65,7 @@ def get_iPA_masks(parcellation):
 
     return hemi_mask_list, subcort_mask_list, n_cortical
 
-def load_transcriptome(parcellation='S456', gene_list='0.2', dataset='AHBA', run_PCA=None, omit_subcortical=False, hemisphere='both', impute_strategy='mirror_interpolate', sort_genes='refgenome', return_valid_genes=False, null_model='none', random_seed=42, gene_norm=None):
+def load_transcriptome(parcellation='S456', gene_list='0.2', dataset='AHBA', run_PCA=None, omit_subcortical=False, hemisphere='both', impute_strategy='mirror_interpolate', sort_genes='refgenome', return_valid_genes=False, null_model='none', random_seed=42, gene_norm=None, gene_norm_ref=None):
     """
     Load transcriptome data with optional PCA reduction.
     
@@ -82,8 +82,11 @@ def load_transcriptome(parcellation='S456', gene_list='0.2', dataset='AHBA', run
         sort_genes (str): Sort genes based on reference genome order 'refgenome', or by mean expression across brain 'expression', or alphabetically (None). Default: 'expression'
         null_model (str): Shuffle gene expression data as in spin test null model. Default: none, spin, random
         gene_norm (str): Opt-in per-gene renormalisation across all parcels before PCA, region subsetting and nulls:
-            None (default, unchanged), 'srs' (abagen scaled robust sigmoid) or 'zscore'. NaN parcels stay NaN.
+            None (default, unchanged), 'srs' (abagen scaled robust sigmoid), 'zscore', or 'beau' (Beauchamp et al.
+            2022: z-score each parcel across genes, then centre each gene). NaN parcels stay NaN.
             Matches inputs normalised per gene across regions, e.g. mouse ISH for cross-species transfer (NI talk Ch7).
+        gene_norm_ref (array of int): Opt-in reference parcels (row indices of the full parcellation) whose per-gene
+            statistics define gene_norm; the transform is then applied to every parcel. Default None: all parcels.
     Returns
         np.ndarray: Processed gene expression data
     """
@@ -199,7 +202,7 @@ def load_transcriptome(parcellation='S456', gene_list='0.2', dataset='AHBA', run
 
         # Opt-in per-gene renormalisation across parcels (before PCA, region subsetting and nulls)
         if gene_norm is not None:
-            genes_data = _normalize_genes_across_regions(genes_data, gene_norm)
+            genes_data = normalize_genes_across_regions(genes_data, gene_norm, ref_rows=gene_norm_ref)
 
         # Apply PCA if specified
         if run_PCA is not None:
@@ -286,22 +289,45 @@ def load_transcriptome(parcellation='S456', gene_list='0.2', dataset='AHBA', run
         
         return genes_data
 
-def _normalize_genes_across_regions(genes_data, gene_norm):
-    """Normalise each gene (column) across parcels (rows); rows with NaNs are left as NaN.
+def normalize_genes_across_regions(genes_data, gene_norm, ref_rows=None):
+    """Normalise each gene (column) across regions (rows); rows with NaNs are left as NaN.
 
-    gene_norm: 'srs' (abagen scaled robust sigmoid, as abagen's default gene normalisation) or 'zscore'.
+    gene_norm: 'srs' (abagen scaled robust sigmoid, as abagen's default gene normalisation), 'zscore', or 'beau'
+        (Beauchamp et al. 2022, eLife 11:e79418: z-score each region across genes, then subtract each gene's mean).
+    ref_rows: optional row indices of the reference regions. The per-gene statistics (median / IQR / min / max for
+        'srs', mean / SD for 'zscore', mean for 'beau') come from the valid reference rows and are applied to every
+        valid row, so non-reference rows can fall outside the reference range (e.g. outside [0, 1] for 'srs').
+        Default None: every valid row (unchanged behaviour). Used by NI talk Ch7 for the homology-matched domain;
+        works on any regions x genes array (human or mouse).
     """
     X = np.asarray(genes_data, dtype=float)
     ok = ~np.isnan(X).any(axis=1)
+    ref = ok.copy() if ref_rows is None else np.zeros(len(X), dtype=bool)
+    if ref_rows is not None:
+        ref[np.asarray(ref_rows, dtype=int)] = True
+        ref &= ok
     out = np.full_like(X, np.nan)
     if gene_norm == 'srs':
-        from abagen.correct import normalize_expression
-        out[ok] = normalize_expression(pd.DataFrame(X[ok]), norm='srs').to_numpy()
+        if ref_rows is None:
+            from abagen.correct import normalize_expression
+            out[ok] = normalize_expression(pd.DataFrame(X[ok]), norm='srs').to_numpy()
+        else:  # abagen's _srs (robust sigmoid, then min-max rescale) with reference-row statistics
+            from scipy import stats as sstats
+            med = np.median(X[ref], axis=0)
+            iqr = sstats.iqr(X[ref], axis=0, scale='normal')
+            sig = 1 / (1 + np.exp(-(X[ok] - med) / iqr))
+            sig_ref = 1 / (1 + np.exp(-(X[ref] - med) / iqr))
+            lo, hi = sig_ref.min(axis=0), sig_ref.max(axis=0)
+            out[ok] = (sig - lo) / (hi - lo)
     elif gene_norm == 'zscore':
-        out[ok] = (X[ok] - X[ok].mean(axis=0)) / X[ok].std(axis=0)
+        out[ok] = (X[ok] - X[ref].mean(axis=0)) / X[ref].std(axis=0)
+    elif gene_norm == 'beau':
+        Z = (X - X.mean(axis=1, keepdims=True)) / X.std(axis=1, keepdims=True)
+        out[ok] = Z[ok] - Z[ref].mean(axis=0)
     else:
-        raise ValueError(f"gene_norm must be None, 'srs' or 'zscore', got {gene_norm!r}")
+        raise ValueError(f"gene_norm must be None, 'srs', 'zscore' or 'beau', got {gene_norm!r}")
     return out
+
 
 
 def load_cell_types(parcellation='S456', omit_subcortical=True, ref_dataset='Jorstad'):
@@ -334,7 +360,8 @@ QSIRECON_SC_ROOT = '/scratch/asr655/neuroinformatics/GeneEx2Conn_data/HCP1200/HC
 
 
 QSIRECON_SC_METRICS = {'SC_QSI': 'sift_radius2_count',                 # SIFT2 streamline count (default)
-                       'SC_QSI_INVVOL': 'sift_invnodevol_radius2_count'}  # same, / node volume (Conn2Conn default)
+                       'SC_QSI_INVVOL': 'sift_invnodevol_radius2_count',  # same, / node volume (Conn2Conn default)
+                       'SC_QSI_INVVOL_MEDLOG': 'sift_invnodevol_radius2_count_medlog'}  # log1p(w / median w) per subject
 
 
 def qsirecon_sc_dir(parcellation, measure='SC_QSI'):

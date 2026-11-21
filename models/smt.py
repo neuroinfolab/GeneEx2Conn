@@ -207,6 +207,9 @@ class SharedSelfAttentionModel(BaseTransformerModel):
         (SMT base model implementation)
         sc_loss: 'mse' (default, NeurIPS) or 'hurdle' (models/losses.HurdleLoss, for sparse SC targets; its learnable
         tau / T are model parameters, so they train with the optimizer and save in the state_dict; hurdle_tau fixes tau).
+        'two_head' adds an existence head (logit, kept in self.exist_logit after each forward) next to the unchanged
+        strength output; forward/predict still return the strength, predict_existence returns sigmoid(logit)
+        (models/losses.TwoHeadLoss; existence labels from RegionPairDataset.exist_expanded).
         """
         self.criterion = make_criterion(sc_loss, lambda_exist, lambda_strength, hurdle_tau)
         self.input_dim = input_dim // 2
@@ -241,6 +244,8 @@ class SharedSelfAttentionModel(BaseTransformerModel):
             prev_dim = hidden_dim
         self.deep_layers = nn.Sequential(*deep_layers)
         self.output_layer = nn.Linear(prev_dim, 1)
+        self.exist_layer = nn.Linear(prev_dim, 1) if sc_loss == 'two_head' else None  # opt-in existence head
+        self.exist_logit = None
         
         num_params = sum(p.numel() for p in self.parameters() if p.requires_grad)
         print(f"Number of learnable parameters in SMT model: {num_params}")
@@ -257,10 +262,24 @@ class SharedSelfAttentionModel(BaseTransformerModel):
             x_j = self.encoder(x_j)
 
         x = torch.cat([x_i, x_j], dim=1)
-        y_pred = self.output_layer(self.deep_layers(x))
+        h = self.deep_layers(x)
+        if self.exist_layer is not None:
+            self.exist_logit = self.exist_layer(h).squeeze(-1)
+        y_pred = self.output_layer(h)
         y_pred = torch.clamp(y_pred, min=-1.0, max=1.0)
         
         return y_pred.squeeze()
+
+    def predict_existence(self, loader):
+        """sigmoid(existence logit) per pair, in loader order (two-head models only)."""
+        assert self.exist_layer is not None, "predict_existence needs sc_loss='two_head'"
+        self.eval()
+        out = []
+        with torch.no_grad():
+            for batch_X, _, batch_coords, batch_idx in loader:
+                self(batch_X.to(self.device), batch_coords.to(self.device), batch_idx.to(self.device))
+                out.append(torch.sigmoid(self.exist_logit.float()).cpu().numpy())
+        return np.concatenate(out)
 
 class SelfAttentionCLSEncoder(nn.Module):
     def __init__(self, token_encoder_dim, d_model, output_dim, nhead=4, num_layers=4, dropout=0.1, cls_init='spatial_learned', use_alibi=False, num_tokens=None, use_attention_pooling=True, cls_in_seq=True, cls_dropout=0.5):

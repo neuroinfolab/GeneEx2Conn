@@ -14,7 +14,8 @@ Per subject: log1p(<metric>) (Conn2Conn convention, sc_apply_log1p). Writes to
 Two target variants (load_connectome measures): SC_QSI = sift_radius2_count (SIFT2-weighted streamline count; default)
 and SC_QSI_INVVOL = sift_invnodevol_radius2_count (also / node volume; Conn2Conn's S456 default). Same definition for
 both; the volume-normalized one is strongly skewed after log1p (median 0.2% of max, skew 5.6; NI talk Ch5). Build each
-with --metric.
+with --metric. --scale median writes a third variant, <metric>_medlog/ (SC_QSI_INVVOL_MEDLOG): per-subject
+log1p(w / c) with c = the median positive weight, a genuinely compressed log space for the tiny volume-normalised weights.
 
   python data/build_hcp_sc_qsirecon.py [--metric sift_radius2_count] [--parc 4S456Parcels]   (CPU, ~5 min)
 """
@@ -44,7 +45,7 @@ def _make_dirs(path):
         os.chmod(d, 0o755)
 
 
-def main(metric, parc):
+def main(metric, parc, scale='none'):
     files = sorted(glob.glob(f'{DATA}/qsirecon/sub-*/anat/sub-*_space-T1w_connectivity.mat'))
     key = f'atlas_{parc}_{metric}_connectivity'
     first = loadmat(files[0])
@@ -63,15 +64,19 @@ def main(metric, parc):
             continue
         W = np.asarray(m[key], dtype=float)
         assert W.shape == (n, n) and np.all(np.isfinite(W)) and W.min() >= 0, f'bad matrix for {sid}'
-        rows.append(np.log1p(W[iu]).astype(np.float32))
+        rows.append((W[iu] if scale == 'median' else np.log1p(W[iu])).astype(np.float32))
         ids.append(sid)
     U = np.stack(rows)
+    c = None
+    if scale == 'median':  # log1p(w / c), c = median positive weight over all subjects and edges
+        c = float(np.median(U[U > 0]))
+        np.log1p(U / np.float32(c), out=U)
     mean_u, frac_u = U.mean(0, dtype=np.float64), (U > 0).mean(0)
     mean, frac = np.zeros((n, n)), np.zeros((n, n))
     mean[iu], frac[iu] = mean_u, frac_u
     mean, frac = mean + mean.T, frac + frac.T
 
-    out = f'{DATA}/npy_qsirecon/{parc.replace("4S", "S").replace("Parcels", "")}/{metric}'
+    out = f'{DATA}/npy_qsirecon/{parc.replace("4S", "S").replace("Parcels", "")}/{metric}' + ('_medlog' if scale == 'median' else '')
     _make_dirs(out)
     np.save(f'{out}/population_mean.npy', mean)
     np.save(f'{out}/consensus_frac.npy', frac)
@@ -99,6 +104,7 @@ Region order = QSIRecon atlas order{' = data/atlases/atlas-4S456Parcels_dseg_ref
 | upper_triangle_index_map.npy | dict (i, j) -> column, i < j |
 
 Population mean: density {np.mean(mean_u > 0):.3f}, max {mean_u.max():.3f}, median {np.median(mean_u):.3f}.
+Per-subject transform: {'log1p(w / c), c = median positive weight over all subjects and edges = %.4g (--scale median)' % c if c else 'log1p(w)'}.
 Same values as Conn2Conn's per-subject log1p upper triangles for the same metric (checked for sift_invnodevol on sub-100206).
 """)
     for f in os.listdir(out):  # see _make_dirs: restore owner/group/other permissions on the new files
@@ -111,5 +117,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--metric', default='sift_radius2_count')
     ap.add_argument('--parc', default='4S456Parcels')
+    ap.add_argument('--scale', default='none', choices=['none', 'median'],
+                    help="'median': per-subject log1p(w / c), c = median positive weight (writes <metric>_medlog/)")
     a = ap.parse_args()
-    main(a.metric, a.parc)
+    main(a.metric, a.parc, a.scale)

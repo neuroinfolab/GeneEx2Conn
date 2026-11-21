@@ -46,13 +46,39 @@ class HurdleLoss(nn.Module):
         return self.lambda_exist * bce + self.lambda_strength * mse
 
 
+class TwoHeadLoss(nn.Module):
+    """Strength + existence for a model with two outputs (shared_transformer with sc_loss='two_head').
+
+    L = MSE(y_hat, y) + lambda_exist * BCE(sigmoid(existence logit), c)
+    y is the (possibly target-augmented) strength target. c is the population edge-existence label, read by pair index
+    from dataset.exist_expanded (for SC_QSI targets: consensus_frac, the fraction of subjects with the edge, a soft
+    label), so target augmentation never touches it. The model keeps its last existence logit in model.exist_logit.
+    Without model / batch indices (validation in train_val.evaluate) the loss is MSE only, so early stopping is
+    comparable with plain-MSE runs.
+    """
+    def __init__(self, lambda_exist=0.1):
+        super().__init__()
+        self.lambda_exist = float(lambda_exist)
+
+    def forward(self, pred, target, model=None, batch_X=None, batch_coords=None, batch_idx=None, dataset=None):
+        mse = F.mse_loss(pred.float().reshape(-1), target.float().reshape(-1))
+        exist = getattr(dataset, 'exist_expanded', None)
+        if model is None or batch_idx is None or exist is None or getattr(model, 'exist_logit', None) is None:
+            return mse
+        c = exist[batch_idx.cpu().long()].to(pred.device)
+        bce = F.binary_cross_entropy_with_logits(model.exist_logit.float().reshape(-1), c)
+        return mse + self.lambda_exist * bce
+
+
 def make_criterion(sc_loss='mse', lambda_exist=1.0, lambda_strength=1.0, hurdle_tau=None):
     """'mse' -> nn.MSELoss() (default); 'hurdle' -> HurdleLoss(lambda_exist, lambda_strength), with tau learned, or
-    fixed at hurdle_tau when given."""
+    fixed at hurdle_tau when given; 'two_head' -> TwoHeadLoss(lambda_exist) (the model adds an existence head)."""
     if sc_loss == 'mse':
         return nn.MSELoss()
+    if sc_loss == 'two_head':
+        return TwoHeadLoss(lambda_exist=lambda_exist)
     if sc_loss == 'hurdle':
         if hurdle_tau is None:
             return HurdleLoss(lambda_exist=lambda_exist, lambda_strength=lambda_strength)
         return HurdleLoss(lambda_exist=lambda_exist, lambda_strength=lambda_strength, tau_init=hurdle_tau, learn_tau=False)
-    raise ValueError(f"unknown sc_loss {sc_loss!r}; expected 'mse' or 'hurdle'")
+    raise ValueError(f"unknown sc_loss {sc_loss!r}; expected 'mse', 'hurdle' or 'two_head'")
