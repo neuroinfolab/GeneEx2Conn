@@ -1,0 +1,37 @@
+# Ch5 SC benchmark: bilinear_lowrank on HCP S456 SC (same target, data and splits as sc_pilot.yml), tuned the repo way:
+# W&B grid over reduced_dim (5-25; models/configs/bilinear_lowrank_sweep_config.yml), inner CV on each training fold,
+# then a refit with the best rank. MSE loss (bilinear_lowrank has no sc_loss option). Submit with submit_sim.py:
+#   python sim/sbatch/submit_sim.py $PWD/notebooks/NI_talk/05_sc_prediction/scripts/sc_bench_lowrank.yml --presets bilinear_lowrank_seq --seeds 42 --extra "--cv_type random ..."
+
+# Inputs and targets
+feature_type:
+  - transcriptome: null
+train_shared_regions: false
+test_shared_regions: false
+omit_subcortical: false
+dataset: 'HCP'
+parcellation: 'S456'
+hemisphere: 'both'
+connectome_target: 'SC'
+
+# Gene expression (D0 defaults)
+impute_strategy: 'mirror_interpolate'
+sort_genes: 'refgenome'
+gene_list: '0.2'
+null_model: 'none'
+
+# Cross-validation (D0.2; cv_type overridden per grid row)
+cv_type: 'random'
+resolution: 1.0
+random_seed: 42
+search_method: ['wandb', 'mse', 6]   # 6 grid points = the full reduced_dim grid
+track_wandb: true
+skip_cv: false
+use_folds: [0, 1, 2, 3]
+
+# Model
+model_type: 'bilinear_lowrank'
+use_gpu: true
+save_model: null
+model_overrides: {}
+wandb_tags: ['NI_talk', 'ch5_sc_pilot', 'ch5_bench', 'ch5_bilinear_lowrank']

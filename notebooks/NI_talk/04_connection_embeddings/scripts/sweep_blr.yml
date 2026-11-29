@@ -1,0 +1,27 @@
+# Ch4 phase 2: bilinear low-rank (FC and SC), validation sweep (protocol B). Rank fixed at 10 (region embedding 10,
+# shared by FC and SC models); tuned: lambda_reg over the NeurIPS FC value and the Ch5 SC values (3 trials).
+name: ch4_blr
+method: grid
+metric:
+  name: mean_val_loss
+  goal: minimize
+parameters:
+  input_dim: {value: !!int 0}
+  activation: {values: ['none']}
+  learning_rate: {values: [0.0001]}
+  batch_size: {values: [256]}
+  regularization: {values: ['l2']}
+  lambda_reg: {values: [0.001, 0.0001, 0.00001]}
+  shared_weights: {values: [True]}
+  reduced_dim: {values: [10]}
+  epochs: {values: [125]}
+best_parameters:
+  input_dim: {value: !!int 0}
+  activation: {values: ['none']}
+  learning_rate: {values: [0.0001]}
+  batch_size: {values: [256]}
+  regularization: {values: ['l2']}
+  lambda_reg: {values: [0.001]}
+  shared_weights: {values: [True]}
+  reduced_dim: {values: [10]}
+  epochs: {values: [125]}

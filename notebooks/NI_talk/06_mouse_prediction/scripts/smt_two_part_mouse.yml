@@ -1,0 +1,32 @@
+# Ch6 two-part SMT single-fold test (two_part_smt.py; run with --skip_cv true, so only best_parameters are read).
+# Architecture and optimiser = the plain SMT's fixed config (smt_mouse_sweep.yml best_parameters: 4 layers, lr 3e-4);
+# the loss form, lambda_exist and pos_weight are set per run through --model_overrides (two_part_test.py).
+name: shared_transformer_two_part_mouse
+method: grid
+metric:
+  name: mean_val_loss
+  goal: minimize
+parameters:
+  input_dim: {value: !!int 0}
+best_parameters:
+  input_dim: {value: !!int 0}
+  token_encoder_dim: {values: [60]}
+  d_model: {values: [128]}
+  encoder_output_dim: {values: [10]}
+  use_alibi: {values: [True]}
+  nhead: {values: [4]}
+  num_layers: {values: [4]}
+  deep_hidden_dims: {values: [[512, 256, 128]]}
+  transformer_dropout: {values: [0.2]}
+  dropout_rate: {values: [0.2]}
+  learning_rate: {values: [0.0003]}
+  weight_decay: {values: [0.0001]}
+  batch_size: {values: [512]}
+  aug_prob: {values: [0.0]}
+  aug_style: {values: ['linear_decay']}
+  epochs: {values: [70]}
+  num_workers: {values: [2]}
+  prefetch_factor: {values: [4]}
+  two_part_form: {values: ['pos']}
+  lambda_exist: {values: [1.0]}
+  pos_weight: {values: [1.0]}

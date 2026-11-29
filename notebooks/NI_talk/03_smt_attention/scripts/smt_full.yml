@@ -1,0 +1,40 @@
+# Ch3/Ch4 full SMT retrain (D3.6-D3.8): NeurIPS best_parameters of models/configs/shared_transformer_sweep_config.yml
+# (60 genes/token, d_model 128, 4 layers x 4 heads, ALiBi on) + encoder_output_dim 5, on the seed-42 fold-0 split.
+# ALiBi slopes are the current standard ones [0.25, 0.0625, 0.0156, 0.0039]; the NeurIPS checkpoints keep their saved
+# [1, 1, 0.5, 0.5]. One file for both datasets:
+#   python -m sim.sim_run $PWD/notebooks/NI_talk/03_smt_attention/scripts/smt_full.yml --dataset UKBB \
+#       --save_model notebooks/NI_talk/03_smt_attention/full/cache/models/smt_full_UKBB.pt
+
+# Inputs and targets
+feature_type:
+  - transcriptome: null
+train_shared_regions: false
+test_shared_regions: false
+omit_subcortical: false
+dataset: 'HCP'                   # HCP | UKBB (override with --dataset)
+parcellation: 'S456'
+hemisphere: 'both'
+connectome_target: 'FC'
+
+# Gene expression
+impute_strategy: 'mirror_interpolate'
+sort_genes: 'refgenome'
+gene_list: '0.2'
+null_model: 'none'
+
+# Cross-validation (D0.2)
+cv_type: 'random'
+resolution: 1.0
+random_seed: 42
+search_method: ['wandb', 'mse', 1]   # 'wandb' routes to run_sim_torch; skip_cv uses best_parameters (no sweep)
+track_wandb: true
+skip_cv: true
+use_folds: [0]
+
+# Model
+model_type: 'shared_transformer'
+use_gpu: true
+save_model: null                 # set with --save_model
+model_overrides:
+  encoder_output_dim: 5          # appendix: performance holds at 5; more compression for Ch4 region embeddings
+wandb_tags: ['NI_talk', 'ch3_attn', 'ch4_embed', 'ch3_smt_full']

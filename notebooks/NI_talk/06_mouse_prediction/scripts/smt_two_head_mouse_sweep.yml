@@ -1,0 +1,53 @@
+# Ch6 two-head SMT (production, D6.9): lr {1e-4, 3e-4} x num_layers {2, 4} x lambda_exist {0.03, 0.1, 0.3} (12 trials;
+# the lambda grid is the human Ch9 SMT's), repo two-head loss form, existence labels from the target
+# (two_part_smt.TwoPartSMT, two_part_form='all'): MSE on all pairs + lambda BCE (Ch5 D5.6). Prediction = strength head (r, R²); existence head p(edge) scores AUROC / AUPRC.
+# model_type shared_transformer_two_part (registered by run_mouse_bench.py).
+name: shared_transformer_two_head_mouse
+method: grid
+metric:
+  name: mean_val_loss
+  goal: minimize
+parameters:
+  input_dim: {value: !!int 0}
+  token_encoder_dim: {values: [60]}
+  d_model: {values: [128]}
+  encoder_output_dim: {values: [10]}
+  use_alibi: {values: [True]}
+  nhead: {values: [4]}
+  num_layers: {values: [2, 4]}
+  deep_hidden_dims: {values: [[512, 256, 128]]}
+  transformer_dropout: {values: [0.2]}
+  dropout_rate: {values: [0.2]}
+  learning_rate: {values: [0.0001, 0.0003]}
+  weight_decay: {values: [0.0001]}
+  batch_size: {values: [512]}
+  aug_prob: {values: [0.0]}
+  aug_style: {values: ['linear_decay']}
+  epochs: {values: [70]}
+  num_workers: {values: [2]}
+  prefetch_factor: {values: [4]}
+  two_part_form: {values: ['all']}
+  lambda_exist: {values: [0.03, 0.1, 0.3]}
+  pos_weight: {values: [1.0]}
+best_parameters:
+  input_dim: {value: !!int 0}
+  token_encoder_dim: {values: [60]}
+  d_model: {values: [128]}
+  encoder_output_dim: {values: [10]}
+  use_alibi: {values: [True]}
+  nhead: {values: [4]}
+  num_layers: {values: [4]}
+  deep_hidden_dims: {values: [[512, 256, 128]]}
+  transformer_dropout: {values: [0.2]}
+  dropout_rate: {values: [0.2]}
+  learning_rate: {values: [0.0003]}
+  weight_decay: {values: [0.0001]}
+  batch_size: {values: [512]}
+  aug_prob: {values: [0.0]}
+  aug_style: {values: ['linear_decay']}
+  epochs: {values: [70]}
+  num_workers: {values: [2]}
+  prefetch_factor: {values: [4]}
+  two_part_form: {values: ['all']}
+  lambda_exist: {values: [0.1]}
+  pos_weight: {values: [1.0]}

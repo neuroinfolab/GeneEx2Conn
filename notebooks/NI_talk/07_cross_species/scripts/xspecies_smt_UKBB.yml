@@ -1,0 +1,34 @@
+# Ch7 cross-species SMT, human UKBB FC (sim.sim_run). Gene-only SMT (shared_transformer: no coordinates) on the human 0.2
+# genes with a 1:1 mouse ortholog measured in all 77 test ROIs (gene_list 'mouse_orth', D7.2). "Full" fit as the NeurIPS
+# *_full checkpoints: random_full (100 splits; fold 0 = 99% train, 1% early-stopping set). Null twin: --null_model spin.
+#   python -m sim.sim_run $PWD/notebooks/NI_talk/07_cross_species/scripts/xspecies_smt_UKBB.yml \
+#       --null_model none --save_model notebooks/NI_talk/07_cross_species/cache/models/UKBB_smt_mouseorth.pt
+# Hyperparameters = best_parameters of models/configs/shared_transformer_sweep_config.yml (skip_cv).
+
+feature_type:
+  - transcriptome: null
+train_shared_regions: false
+test_shared_regions: false
+omit_subcortical: false
+dataset: 'UKBB'
+parcellation: 'S456'
+hemisphere: 'both'
+connectome_target: 'FC'
+
+impute_strategy: 'mirror_interpolate'
+sort_genes: 'refgenome'
+gene_list: 'mouse_orth'
+null_model: 'none'               # 'spin' for the null-brain twin (D7.5)
+
+cv_type: 'random_full'
+resolution: 1.0
+random_seed: 42
+search_method: ['wandb', 'mse', 1]
+track_wandb: true
+skip_cv: true
+use_folds: [0]
+
+model_type: 'shared_transformer'
+use_gpu: true
+save_model: null                 # set with --save_model
+wandb_tags: ['NI_talk', 'ch7_xspecies', 'UKBB']

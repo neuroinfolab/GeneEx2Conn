@@ -1,0 +1,47 @@
+# Ch6 mouse SMT inner-CV grid (6-run plan): lr x depth, 4 trials, validation on inner fold 0. Single output, MSE,
+# no target augmentation (none exists for mouse), no two-head, no hurdle. Other values = NeurIPS best parameters.
+name: shared_transformer_mouse
+method: grid
+metric:
+  name: mean_val_loss
+  goal: minimize
+parameters:
+  input_dim: {value: !!int 0}
+  token_encoder_dim: {values: [60]}
+  d_model: {values: [128]}
+  encoder_output_dim: {values: [10]}
+  use_alibi: {values: [True]}
+  nhead: {values: [4]}
+  num_layers: {values: [2, 4]}
+  deep_hidden_dims: {values: [[512, 256, 128]]}
+  transformer_dropout: {values: [0.2]}
+  dropout_rate: {values: [0.2]}
+  learning_rate: {values: [0.0001, 0.0003]}
+  weight_decay: {values: [0.0001]}
+  batch_size: {values: [512]}
+  aug_prob: {values: [0.0]}
+  aug_style: {values: ['linear_decay']}
+  epochs: {values: [70]}
+  num_workers: {values: [2]}
+  prefetch_factor: {values: [4]}
+  sc_loss: {values: ['mse']}
+best_parameters:
+  input_dim: {value: !!int 0}
+  token_encoder_dim: {values: [60]}
+  d_model: {values: [128]}
+  encoder_output_dim: {values: [10]}
+  use_alibi: {values: [True]}
+  nhead: {values: [4]}
+  num_layers: {values: [4]}
+  deep_hidden_dims: {values: [[512, 256, 128]]}
+  transformer_dropout: {values: [0.2]}
+  dropout_rate: {values: [0.2]}
+  learning_rate: {values: [0.0003]}
+  weight_decay: {values: [0.0001]}
+  batch_size: {values: [512]}
+  aug_prob: {values: [0.0]}
+  aug_style: {values: ['linear_decay']}
+  epochs: {values: [70]}
+  num_workers: {values: [2]}
+  prefetch_factor: {values: [4]}
+  sc_loss: {values: ['mse']}

@@ -1,0 +1,28 @@
+# Ch6 production benchmark base config (run_mouse_bench.py -> sim.sim_run with MouseSimulation). Per-model flags come
+# from mouse_bench.py. Data: cache/bench/{fc77,sc211}.npz (build_mouse_bench.py); targets FC_MOUSE / SC_MOUSE /
+# SC_MOUSE_COMM; random CV with 7 (FC) or 10 (SC) folds (MouseSimulation.select_cv); validation = inner fold 0.
+feature_type:
+  - transcriptome: null
+train_shared_regions: false
+test_shared_regions: false
+omit_subcortical: false
+dataset: 'MOUSE'
+parcellation: 'mouse'
+hemisphere: 'right'
+connectome_target: 'SC_MOUSE'
+impute_strategy: 'none'
+sort_genes: 'refgenome'
+gene_list: 'mouse'
+null_model: 'none'
+cv_type: 'random'
+resolution: 1.0
+random_seed: 42
+search_method: ['wandb', 'mse', 1]   # trial count per model with --n_cvs
+track_wandb: true
+skip_cv: true                        # tuned models pass --skip_cv false
+use_folds: [0]
+model_type: 'shared_transformer'
+use_gpu: true
+save_model: null
+model_overrides: {}
+wandb_tags: ['NI_talk', 'ch6_mouse']

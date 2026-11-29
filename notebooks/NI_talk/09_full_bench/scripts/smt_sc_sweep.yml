@@ -1,0 +1,53 @@
+# Ch9 SC: SMT validation sweep (protocol B: every true and null run tunes on its own validation split), passed with
+# --sweep_config. NeurIPS best parameters (models/configs/shared_transformer_sweep_config.yml) + the SC-specific
+# changes: two-head form (D5.6), lr 3e-4 and target augmentation (D5.5), lambda_exist grid (D9.4). Validation loss
+# is the strength MSE only (TwoHeadLoss), so lambda is chosen on strength error.
+name: shared_transformer_sc
+method: grid
+metric:
+  name: mean_val_loss
+  goal: minimize
+
+parameters:
+  input_dim: {value: !!int 0}
+  token_encoder_dim: {values: [60]}
+  d_model: {values: [128]}
+  encoder_output_dim: {values: [10]}
+  use_alibi: {values: [True]}
+  nhead: {values: [4]}
+  num_layers: {values: [4]}
+  deep_hidden_dims: {values: [[512, 256, 128]]}
+  transformer_dropout: {values: [0.2]}
+  dropout_rate: {values: [0.2]}
+  learning_rate: {values: [0.0003]}
+  weight_decay: {values: [0.0001]}
+  batch_size: {values: [1024]}
+  aug_prob: {values: [0.3]}
+  aug_style: {values: ['linear_decay']}
+  epochs: {values: [70]}
+  num_workers: {values: [2]}
+  prefetch_factor: {values: [4]}
+  sc_loss: {values: ['two_head']}
+  lambda_exist: {values: [0.03, 0.1, 0.3]}
+
+best_parameters:             # skip_cv fallback: the default form
+  input_dim: {value: !!int 0}
+  token_encoder_dim: {values: [60]}
+  d_model: {values: [128]}
+  encoder_output_dim: {values: [10]}
+  use_alibi: {values: [True]}
+  nhead: {values: [4]}
+  num_layers: {values: [4]}
+  deep_hidden_dims: {values: [[512, 256, 128]]}
+  transformer_dropout: {values: [0.2]}
+  dropout_rate: {values: [0.2]}
+  learning_rate: {values: [0.0003]}
+  weight_decay: {values: [0.0001]}
+  batch_size: {values: [1024]}
+  aug_prob: {values: [0.3]}
+  aug_style: {values: ['linear_decay']}
+  epochs: {values: [70]}
+  num_workers: {values: [2]}
+  prefetch_factor: {values: [4]}
+  sc_loss: {values: ['two_head']}
+  lambda_exist: {values: [0.1]}

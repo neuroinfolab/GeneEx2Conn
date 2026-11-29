@@ -1,0 +1,51 @@
+# Ch5 SC: bilinear_lowrank validation sweep (inner CV on each training fold), passed with --sweep_config.
+# The NeurIPS grid (models/configs/bilinear_lowrank_sweep_config.yml: rank 5-25, lr 1e-4, lambda_reg 1e-3 fixed)
+# underfits SC: on SC_QSI_INVVOL the chosen rank sat at the grid's low edge (5-10) with train r ~ test r ~ 0.5.
+# A first wider sweep (rank 5/20/50, lr 1e-4/1e-3, lambda_reg 1e-3/1e-5) chose lambda_reg 1e-5 and lr 1e-4 on every
+# fold: over-regularisation was the cause. Rank is capped at 20, below the 27 PCs (95% variance) of the input.
+# Full grid: rank {5, 10, 15, 20} x lambda_reg {1e-4, 1e-5}, lr 1e-4 (8 trials, ~30 min per fold).
+name: bilinear_lowrank_sc
+method: grid
+metric:
+  name: mean_val_loss
+  goal: minimize
+
+parameters:
+  input_dim:
+    value: !!int 0
+  activation:
+    values: ['none']
+  learning_rate:
+    values: [0.0001]
+  batch_size:
+    values: [256]
+  regularization:
+    values: ['l2']
+  lambda_reg:
+    values: [0.0001, 0.00001]
+  shared_weights:
+    values: [True]
+  reduced_dim:
+    values: [5, 10, 15, 20]
+  epochs:
+    values: [125]
+
+best_parameters:
+  input_dim:
+    value: !!int 0
+  activation:
+    values: ['none']
+  learning_rate:
+    values: [0.0001]
+  batch_size:
+    values: [256]
+  regularization:
+    values: ['l2']
+  lambda_reg:
+    values: [0.001]
+  shared_weights:
+    values: [True]
+  reduced_dim:
+    values: [10]
+  epochs:
+    values: [125]
